@@ -64,6 +64,13 @@ pub struct PlayerState {
     pub stats: PlayerStats,
     /// Index into the nation's city name list for the next founded city.
     pub next_city_name: usize,
+    /// Own cities in the order they were founded/acquired (front = oldest);
+    /// maintained by the victory system for capital reassignment.
+    #[serde(default)]
+    pub city_order: Vec<EntityId>,
+    /// Seconds without a constructed city (victory system; eliminated at 60 s).
+    #[serde(default)]
+    pub no_city_time: f32,
 }
 
 impl PlayerState {
@@ -111,6 +118,8 @@ impl PlayerState {
             score: 0.0,
             stats: PlayerStats::default(),
             next_city_name: 0,
+            city_order: Vec::new(),
+            no_city_time: 0.0,
         }
     }
 
