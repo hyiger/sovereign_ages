@@ -12,10 +12,18 @@
 //! * `is_moving(world, unit) -> bool` — the unit has an active (or pending) destination.
 //! * `path_failed(world, unit) -> bool` — the unit stopped without getting near its last goal.
 //! * `can_embark(defs, world, player) -> bool` — owner has a constructed coastal building
-//!   (land units may then cross water, see pathfind).
+//!   (land units may then cross water, see pathfind). A land unit that is already afloat
+//!   may keep using water for its next path even without one.
+//! * `turn_toward(facing, want, max_turn) -> f32` — rate-limited turning (angles wrapped).
 //! * `update(defs, world)` — resolve pending path requests in parallel, advance
 //!   units along paths, separate overlapping units, push units out of building
 //!   footprints, stuck detection, update facing, `vel` and `embarked`.
+//!
+//! A non-finite goal (NaN/inf) is rejected: the unit stops and `path_failed` reports it.
+//! At most `MAX_SOLVES_PER_TICK` individual requests, and about `NODE_BUDGET` expanded
+//! A* nodes, are solved per tick; when more are pending, the ones that have waited
+//! longest go first (`MoveState::wait`). Group members reuse the leader's path even when
+//! the goal is unreachable (they follow it to where it ends).
 //!
 //! Path state lives in `UnitState::{path, path_idx, path_goal, repath_cooldown,
 //! stuck_ticks}` plus `UnitState::mv` (`MoveState`). A unit is moving while
@@ -33,8 +41,16 @@ use serde::{Deserialize, Serialize};
 
 /// Speed multiplier for land units while embarked (crossing water).
 pub const EMBARKED_SPEED: f32 = 0.8;
-/// At most this many path requests are solved per tick (the rest wait, round-robin).
+/// At most this many path requests are solved per tick (the rest wait; the longest
+/// waiting are served first, see `MoveState::wait`).
 pub const MAX_SOLVES_PER_TICK: usize = 96;
+/// A* nodes individual solves may expand per tick (group leader solves count too).
+/// Further requests wait for the next tick. A path to an unreachable goal costs up to
+/// `pathfind::MAX_EXPANDED`, so without this a burst of them stalled the tick.
+pub const NODE_BUDGET: usize = 100_000;
+/// Individual requests are solved in parallel chunks of this size; the budget is
+/// checked between chunks (a constant, so the outcome does not depend on thread count).
+const SOLVE_CHUNK: usize = 8;
 /// Intermediate waypoints count as passed within this distance.
 const WAYPOINT_TOLERANCE: f32 = 0.25;
 /// ... growing by 0.1 per stuck tick up to this.
@@ -57,6 +73,8 @@ const GROUP_RADIUS: f32 = 16.0;
 const GROUP_MAX: usize = 512;
 /// Groups at least this large share one leader path (see `share_group_paths`).
 const SHARE_MIN: usize = 3;
+/// Units slower than this (tiles/s) never join a group (they would cap everyone at ~0).
+const MIN_GROUP_SPEED: f32 = 0.05;
 
 /// Movement-system bookkeeping stored on each unit (`UnitState::mv`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -74,6 +92,9 @@ pub struct MoveState {
     pub partial: bool,
     /// Consecutive failed solves for the current destination.
     pub fails: u8,
+    /// Ticks the pending request has been passed over by the per-tick solve limit
+    /// (the longest-waiting requests are solved first).
+    pub wait: u16,
 }
 
 // ---------------------------------------------------------------------------
@@ -83,6 +104,19 @@ pub struct MoveState {
 fn request(world: &mut World, unit: EntityId, goal: Vec2, group: bool) {
     let Some(e) = world.entities.get_mut(unit) else { return };
     let Some(u) = e.unit.as_mut() else { return };
+    if !goal.is_finite() {
+        // garbage goal (NaN/inf): never let it reach a position; report failure
+        u.path.clear();
+        u.path_idx = 0;
+        u.path_goal = None;
+        u.vel = Vec2::ZERO;
+        u.mv.pending = false;
+        u.mv.group_request = false;
+        u.mv.group_speed = None;
+        u.mv.partial = true;
+        u.stuck_ticks = 0;
+        return;
+    }
     if let Some(g) = u.path_goal {
         if g.distance_squared(goal) < 1e-4 && (u.mv.pending || u.path_idx < u.path.len()) {
             if group {
@@ -124,6 +158,7 @@ pub fn stop(world: &mut World, unit: EntityId) {
             u.mv.pending = false;
             u.mv.group_request = false;
             u.mv.group_speed = None;
+            u.mv.wait = 0;
             u.stuck_ticks = 0;
         }
     }
@@ -286,7 +321,7 @@ fn solve_requests(defs: &Defs, world: &mut World, embark: &[bool]) {
         return;
     }
     let groups = assign_groups(defs, world, &cands);
-    let shared = share_group_paths(defs, world, embark, &groups);
+    let (shared, mut spent) = share_group_paths(defs, world, embark, &groups);
     if !shared.is_empty() {
         cands.retain(|i| shared.binary_search(i).is_err());
     }
@@ -294,26 +329,40 @@ fn solve_requests(defs: &Defs, world: &mut World, embark: &[bool]) {
         return;
     }
 
-    // round-robin window when there are too many requests this tick
-    let selected: Vec<usize> = if cands.len() > MAX_SOLVES_PER_TICK {
-        let start = (world.tick as usize).wrapping_mul(MAX_SOLVES_PER_TICK) % cands.len();
-        let mut v: Vec<usize> = (0..MAX_SOLVES_PER_TICK).map(|k| cands[(start + k) % cands.len()]).collect();
-        v.sort_unstable();
-        v
-    } else {
-        cands
-    };
-    let reqs: Vec<PathRequest> = selected.iter().map(|&i| path_request(defs, world, embark, i)).collect();
-    let results: Vec<Option<PathResult>> = pathfind::solve_batch_ex(&world.map, &reqs, pathfind::MAX_EXPANDED);
-    for ((&i, req), res) in selected.iter().zip(reqs.iter()).zip(results) {
-        apply_solve(world, i, req.allow_embark, res);
+    // Longest-waiting first (then slot order), solved in fixed-size chunks until the
+    // tick's count limit or A* node budget is used up. Both limits count deterministic
+    // quantities, so which requests are served never depends on timing or threads. At
+    // least one chunk is solved every tick, so nothing starves behind group solves.
+    if cands.len() > SOLVE_CHUNK {
+        let wait = |i: usize| world.entities.by_index(i).and_then(|e| e.unit.as_ref()).map_or(0, |u| u.mv.wait);
+        cands.sort_by_key(|&i| (std::cmp::Reverse(wait(i)), i));
+    }
+    let mut k = 0;
+    while k < cands.len() && k < MAX_SOLVES_PER_TICK && (k == 0 || spent < NODE_BUDGET) {
+        let end = (k + SOLVE_CHUNK).min(cands.len()).min(MAX_SOLVES_PER_TICK);
+        let chunk = &cands[k..end];
+        let reqs: Vec<PathRequest> = chunk.iter().map(|&i| path_request(defs, world, embark, i)).collect();
+        let results = pathfind::solve_batch_counted(&world.map, &reqs, pathfind::MAX_EXPANDED);
+        for ((&i, req), (res, n)) in chunk.iter().zip(reqs.iter()).zip(results) {
+            apply_solve(world, i, req.allow_embark, res);
+            spent += n;
+        }
+        k = end;
+    }
+    for &i in &cands[k..] {
+        if let Some(u) = world.entities.by_index_mut(i).and_then(|e| e.unit.as_mut()) {
+            u.mv.wait = u.mv.wait.saturating_add(1);
+        }
     }
 }
 
 fn path_request(defs: &Defs, world: &World, embark: &[bool], i: usize) -> PathRequest {
     let e = world.entities.by_index(i).unwrap();
     let domain = domain_of(defs, e);
-    let allow = domain == Domain::Land && embark.get(e.owner as usize).copied().unwrap_or(false);
+    // a land unit already afloat keeps its boat for this path even if the owner lost its
+    // last coastal building (otherwise the next solve would strand it, and the blocked-tile
+    // fix would teleport it to the nearest shore)
+    let allow = domain == Domain::Land && (embark.get(e.owner as usize).copied().unwrap_or(false) || on_water(&world.map, e.pos));
     PathRequest { domain, from: e.pos, to: e.u().path_goal.unwrap_or(e.pos), allow_embark: allow }
 }
 
@@ -322,6 +371,7 @@ fn apply_solve(world: &mut World, i: usize, allow_embark: bool, res: Option<Path
     let Some(e) = world.entities.by_index_mut(i) else { return };
     let u = e.u_mut();
     u.mv.pending = false;
+    u.mv.wait = 0;
     match res {
         Some(r) => {
             u.path = r.waypoints;
@@ -369,7 +419,12 @@ fn assign_groups(defs: &Defs, world: &mut World, cands: &[usize]) -> Vec<Vec<usi
             if !u.mv.group_request {
                 return None;
             }
-            Some((i, e.owner, e.pos, u.path_goal?, world.unit_stat(defs, e, UnitStat::Speed)))
+            let speed = world.unit_stat(defs, e, UnitStat::Speed);
+            // an immobile member (speed ~0, e.g. a debuff) must not freeze the whole group
+            if speed.is_nan() || speed <= MIN_GROUP_SPEED {
+                return None;
+            }
+            Some((i, e.owner, e.pos, u.path_goal?, speed))
         })
         .collect();
     for &i in cands {
@@ -434,9 +489,12 @@ fn assign_groups(defs: &Defs, world: &mut World, cands: &[usize]) -> Vec<Vec<usi
 }
 
 /// Large groups solve one leader path (the member nearest the group's centre) and
-/// derive the others from it with `pathfind::follow_path`. Returns the slots whose
-/// requests were answered (ascending); the rest are solved individually.
-fn share_group_paths(defs: &Defs, world: &mut World, embark: &[bool], groups: &[Vec<usize>]) -> Vec<usize> {
+/// derive the others from it with `pathfind::follow_path`. When the group's goal cannot
+/// be reached, the members follow the leader's partial path to where it ends (keeping
+/// their formation offset when there is room) instead of each running a full,
+/// fruitless search. Returns the slots whose requests were answered (ascending; the
+/// rest are solved individually) and the A* nodes the leader searches expanded.
+fn share_group_paths(defs: &Defs, world: &mut World, embark: &[bool], groups: &[Vec<usize>]) -> (Vec<usize>, usize) {
     let mut leaders: Vec<(usize, usize)> = Vec::new(); // (group, leader slot)
     for (g, members) in groups.iter().enumerate() {
         if members.len() < SHARE_MIN {
@@ -452,19 +510,32 @@ fn share_group_paths(defs: &Defs, world: &mut World, embark: &[bool], groups: &[
         leaders.push((g, leader));
     }
     if leaders.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let reqs: Vec<PathRequest> = leaders.iter().map(|&(_, l)| path_request(defs, world, embark, l)).collect();
-    let results = pathfind::solve_batch_ex(&world.map, &reqs, pathfind::MAX_EXPANDED);
+    let (results, counts): (Vec<Option<PathResult>>, Vec<usize>) =
+        pathfind::solve_batch_counted(&world.map, &reqs, pathfind::MAX_EXPANDED).into_iter().unzip();
+    let spent = counts.iter().sum();
 
-    // members follow a leader path that reached its goal
+    // members follow the leader's path (all the way, or as far as it got); a partial
+    // path is never empty here: a leader already at the closest spot "ends" where it stands
+    let partial_paths: Vec<Option<Vec<Vec2>>> = results
+        .iter()
+        .zip(reqs.iter())
+        .map(|(r, req)| match r {
+            Some(r) if !r.reached && r.waypoints.is_empty() => Some(vec![req.from]),
+            Some(r) if !r.reached => Some(r.waypoints.clone()),
+            _ => None,
+        })
+        .collect();
     let mut jobs: Vec<(usize, usize)> = Vec::new(); // (member slot, leader index)
     for (k, &(g, l)) in leaders.iter().enumerate() {
-        if results[k].as_ref().map_or(false, |r| r.reached && r.waypoints.len() >= 2) {
+        let usable = partial_paths[k].is_some() || results[k].as_ref().map_or(false, |r| r.reached && r.waypoints.len() >= 2);
+        if usable {
             jobs.extend(groups[g].iter().filter(|&&m| m != l).map(|&m| (m, k)));
         }
     }
-    let derived: Vec<Option<Vec<Vec2>>> = {
+    let derived: Vec<Option<(Vec<Vec2>, bool)>> = {
         let w: &World = world;
         jobs.par_iter()
             .with_min_len(16)
@@ -473,15 +544,18 @@ fn share_group_paths(defs: &Defs, world: &mut World, embark: &[bool], groups: &[
                 if req.domain != reqs[k].domain || req.allow_embark != reqs[k].allow_embark {
                     return None;
                 }
-                let leader = &results[k].as_ref()?.waypoints;
-                pathfind::follow_path(&w.map, req.domain, req.allow_embark, leader, req.from, req.to)
+                if let Some(partial) = &partial_paths[k] {
+                    return follow_partial(&w.map, &req, partial, reqs[k].to).map(|p| (p, false));
+                }
+                let lr = results[k].as_ref()?;
+                pathfind::follow_path(&w.map, req.domain, req.allow_embark, &lr.waypoints, req.from, req.to).map(|p| (p, true))
             })
             .collect()
     };
     let mut done: Vec<usize> = Vec::with_capacity(jobs.len() + leaders.len());
     for (&(m, k), path) in jobs.iter().zip(derived) {
-        if let Some(waypoints) = path {
-            apply_solve(world, m, reqs[k].allow_embark, Some(PathResult { waypoints, reached: true }));
+        if let Some((waypoints, reached)) = path {
+            apply_solve(world, m, reqs[k].allow_embark, Some(PathResult { waypoints, reached }));
             done.push(m);
         }
     }
@@ -490,7 +564,39 @@ fn share_group_paths(defs: &Defs, world: &mut World, embark: &[bool], groups: &[
         done.push(l);
     }
     done.sort_unstable();
-    done
+    (done, spent)
+}
+
+/// A groupmate's path when the group's goal is unreachable: follow the leader's partial
+/// path to its end, shifted by the member's formation offset when that spot can be
+/// linked, else to the leader's end itself. `None` when neither works (solve alone).
+fn follow_partial(map: &Map, req: &PathRequest, leader: &[Vec2], leader_goal: Vec2) -> Option<Vec<Vec2>> {
+    let end = *leader.last()?;
+    let embark = req.allow_embark && req.domain == Domain::Land;
+    let cost = |p: Vec2| {
+        let t = Map::tile_of(p);
+        pathfind::tile_cost(map, req.domain, embark, t.x, t.y)
+    };
+    let via = |goal: Vec2| -> Option<Vec<Vec2>> {
+        if leader.len() >= 2 {
+            return pathfind::follow_path(map, req.domain, req.allow_embark, leader, req.from, goal);
+        }
+        let c = cost(req.from)?.max(cost(goal)?);
+        if pathfind::line_clear(map, req.domain, embark, req.from, goal, c) {
+            return Some(vec![goal]);
+        }
+        // a short bounded search (e.g. along a shore the straight corridor clips)
+        let r = pathfind::find_path_ex(map, req.domain, req.from, goal, req.allow_embark, pathfind::LINK_NODES)?;
+        (r.reached && r.waypoints.last() == Some(&goal)).then_some(r.waypoints)
+    };
+    let offset = req.to - leader_goal;
+    let shifted = map.clamp_pos(end + offset);
+    if offset.length_squared() > 1e-6 {
+        if let Some(p) = via(shifted) {
+            return Some(p);
+        }
+    }
+    via(end)
 }
 
 /// Advance every unit with a path (read-only, parallel).
@@ -742,7 +848,8 @@ fn detect_stuck(defs: &Defs, world: &mut World, steps: &[Step]) {
             u.vel = Vec2::ZERO;
             u.mv.group_speed = None;
             u.mv.pending = false;
-            u.mv.partial = !near_goal;
+            // jammed near the end of a path that never led to the goal is still a failure
+            u.mv.partial = u.mv.partial || !near_goal;
             u.stuck_ticks = 0;
         } else if u.stuck_ticks % STUCK_REPATH == 0 {
             u.mv.pending = true;
@@ -765,23 +872,28 @@ fn finish(defs: &Defs, world: &mut World, dt: f32) {
         }
         u.embarked = land && on_water(map, pos);
         let v = u.vel;
-        if v.length_squared() > 1e-6 {
+        if v.is_finite() && v.length_squared() > 1e-6 {
             let want = v.y.atan2(v.x);
-            let mut diff = want - e.facing;
-            while diff > std::f32::consts::PI {
-                diff -= std::f32::consts::TAU;
-            }
-            while diff < -std::f32::consts::PI {
-                diff += std::f32::consts::TAU;
-            }
-            let mut f = e.facing + diff.clamp(-max_turn, max_turn);
-            while f > std::f32::consts::PI {
-                f -= std::f32::consts::TAU;
-            }
-            while f <= -std::f32::consts::PI {
-                f += std::f32::consts::TAU;
-            }
-            e.facing = f;
+            e.facing = if e.facing.is_finite() { turn_toward(e.facing, want, max_turn) } else { want };
         }
     }
+}
+
+/// Wrap an angle into [-PI, PI). Constant time for any finite input (a loop of
+/// `± TAU` steps would never finish for a huge facing written by another system).
+#[inline]
+fn wrap_angle(a: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let w = (a + PI).rem_euclid(TAU) - PI;
+    if w >= PI {
+        w - TAU
+    } else {
+        w
+    }
+}
+
+/// Rotate `facing` toward `want` by at most `max_turn` radians (shortest way round).
+pub fn turn_toward(facing: f32, want: f32, max_turn: f32) -> f32 {
+    let diff = wrap_angle(want - facing);
+    wrap_angle(facing + diff.clamp(-max_turn, max_turn))
 }

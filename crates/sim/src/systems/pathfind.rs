@@ -6,13 +6,17 @@
 //!   tile excluded), ending at the reachable tile closest to `to` when `to` is
 //!   blocked or unreachable. The last waypoint is `to` itself when it is reachable.
 //! * `find_path_ex(map, domain, from, to, allow_embark, max_nodes) -> Option<PathResult>`
-//!   — same, also reporting whether the path gets near the goal.
+//!   — same, also reporting whether the path gets near the goal. Both return `None` for
+//!   non-finite endpoints.
 //! * `nearest_walkable(map, domain, p) -> Option<IVec2>` /
 //!   `nearest_passable(map, domain, allow_embark, p, max_r, toward)`
 //! * `passable(map, domain, allow_embark, tile)` / `tile_cost(...)` — the passability
 //!   rules used by the search (shared with movement).
 //! * `line_clear(map, domain, allow_embark, a, b, max_cost)` — walkability raycast.
-//! * `PathRequest` / `solve_batch` / `solve_batch_ex` — compute many paths in parallel with rayon.
+//! * `find_path_counted(...) -> (Option<PathResult>, expanded)` — `find_path_ex` plus the
+//!   (deterministic) number of A* nodes expanded, for work budgets.
+//! * `PathRequest` / `solve_batch` / `solve_batch_ex` / `solve_batch_counted` — compute
+//!   many paths in parallel with rayon.
 //! * `follow_path(map, domain, allow_embark, leader, from, goal)` — derive a groupmate's
 //!   path from a leader path (cheap line checks instead of a full search).
 //!
@@ -332,8 +336,9 @@ thread_local! {
 }
 
 /// Raw A* between two passable tiles. Returns the tile sequence start..=end where
-/// `end` is the goal or (when unreachable / out of budget) the expanded tile closest to it.
-fn astar(map: &Map, domain: Domain, embark: bool, start: IVec2, goal: IVec2, max_nodes: usize) -> Vec<IVec2> {
+/// `end` is the goal or (when unreachable / out of budget) the expanded tile closest to
+/// it, and the number of nodes expanded.
+fn astar(map: &Map, domain: Domain, embark: bool, start: IVec2, goal: IVec2, max_nodes: usize) -> (Vec<IVec2>, usize) {
     SCRATCH.with(|cell| {
         let mut s = cell.borrow_mut();
         let s = &mut *s;
@@ -376,13 +381,23 @@ fn astar(map: &Map, domain: Domain, embark: bool, start: IVec2, goal: IVec2, max
             let cx = (ci as i32) % w;
             let cy = (ci as i32) / w;
             let ccost = tile_cost(map, domain, embark, cx, cy).unwrap_or(1.0);
-            for &(dx, dy) in &DIRS {
+            // neighbour costs once per expansion; the corner-cutting test of a diagonal
+            // reuses its two orthogonal neighbours (DIRS: +x, -x, +y, -y, then diagonals)
+            let mut ncosts = [None; 8];
+            for (k, &(dx, dy)) in DIRS.iter().enumerate() {
+                ncosts[k] = tile_cost(map, domain, embark, cx + dx, cy + dy);
+            }
+            for (k, &(dx, dy)) in DIRS.iter().enumerate() {
+                let Some(ncost) = ncosts[k] else { continue };
                 let nx = cx + dx;
                 let ny = cy + dy;
-                let Some(ncost) = tile_cost(map, domain, embark, nx, ny) else { continue };
                 let diag = dx != 0 && dy != 0;
-                if diag && (tile_cost(map, domain, embark, cx + dx, cy).is_none() || tile_cost(map, domain, embark, cx, cy + dy).is_none()) {
-                    continue; // no corner cutting
+                if diag {
+                    let ox = if dx > 0 { 0 } else { 1 };
+                    let oy = if dy > 0 { 2 } else { 3 };
+                    if ncosts[ox].is_none() || ncosts[oy].is_none() {
+                        continue; // no corner cutting
+                    }
                 }
                 let ni = (ny * w + nx) as usize;
                 if s.closed[ni] == gen {
@@ -413,12 +428,18 @@ fn astar(map: &Map, domain: Domain, embark: bool, start: IVec2, goal: IVec2, max
             }
         }
         tiles.reverse();
-        tiles
+        (tiles, expanded)
     })
 }
 
-/// String-pull a tile path: from each anchor, jump to the furthest later tile with a
-/// clear corridor whose tiles are no costlier than the path tiles it replaces.
+/// String-pull a tile path: from each anchor, jump to a far later tile with a clear
+/// corridor whose tiles are no costlier than the path tiles it replaces.
+///
+/// The jump target is found by galloping (anchor+2, +4, +8, … up to `SMOOTH_LOOKAHEAD`)
+/// and then bisecting between the last clear and the first blocked candidate: about a
+/// dozen raycasts per anchor instead of one per path tile (the linear scan made
+/// smoothing, not A*, the dominant cost of a long path). Every chosen segment is
+/// verified clear, so the result is as valid as the linear scan's.
 fn smooth(map: &Map, domain: Domain, embark: bool, first: Vec2, tiles: &[IVec2]) -> Vec<Vec2> {
     let n = tiles.len();
     let mut out = Vec::new();
@@ -426,22 +447,42 @@ fn smooth(map: &Map, domain: Domain, embark: bool, first: Vec2, tiles: &[IVec2])
         return out;
     }
     let costs: Vec<f32> = tiles.iter().map(|t| tile_cost(map, domain, embark, t.x, t.y).unwrap_or(1.0)).collect();
+    // running max of the path costs from the current anchor (reused buffer)
+    let mut pmax: Vec<f32> = Vec::with_capacity(SMOOTH_LOOKAHEAD + 1);
     let mut anchor = 0usize;
     let mut anchor_pos = first;
     while anchor < n - 1 {
-        let mut best = anchor + 1;
-        let mut max_cost = costs[anchor].max(costs[anchor + 1]);
         let last = (anchor + SMOOTH_LOOKAHEAD).min(n - 1);
-        for k in (anchor + 2)..=last {
-            max_cost = max_cost.max(costs[k]);
-            if line_clear(map, domain, embark, anchor_pos, Map::center(tiles[k]), max_cost) {
-                best = k;
+        pmax.clear();
+        let mut m = costs[anchor];
+        for &c in &costs[anchor..=last] {
+            m = m.max(c);
+            pmax.push(m);
+        }
+        let clear = |k: usize| line_clear(map, domain, embark, anchor_pos, Map::center(tiles[k]), pmax[k - anchor]);
+        let mut lo = anchor + 1; // the next path tile is always reachable
+        let mut hi = last + 1; // first known-blocked candidate (exclusive bound)
+        let mut step = 1;
+        while lo < last {
+            let k = (lo + step).min(last);
+            if clear(k) {
+                lo = k;
+                step *= 2;
             } else {
+                hi = k;
                 break;
             }
         }
-        anchor = best;
-        anchor_pos = Map::center(tiles[best]);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if clear(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        anchor = lo;
+        anchor_pos = Map::center(tiles[lo]);
         out.push(anchor_pos);
     }
     out
@@ -454,19 +495,28 @@ pub fn find_path(map: &Map, domain: Domain, from: Vec2, to: Vec2, allow_embark: 
 
 /// Find a path, reporting whether it reaches (gets near) the goal.
 pub fn find_path_ex(map: &Map, domain: Domain, from: Vec2, to: Vec2, allow_embark: bool, max_nodes: usize) -> Option<PathResult> {
-    if map.w == 0 || map.h == 0 {
-        return None;
+    find_path_counted(map, domain, from, to, allow_embark, max_nodes).0
+}
+
+/// Like `find_path_ex`, also returning the number of A* nodes expanded (0 when no
+/// search was needed). The count is deterministic, so callers can budget work by it.
+pub fn find_path_counted(map: &Map, domain: Domain, from: Vec2, to: Vec2, allow_embark: bool, max_nodes: usize) -> (Option<PathResult>, usize) {
+    if map.w == 0 || map.h == 0 || !from.is_finite() || !to.is_finite() {
+        return (None, 0);
     }
     let to = map.clamp_pos(to);
     let embark = allow_embark && domain == Domain::Land;
     if domain == Domain::Air {
-        return Some(PathResult { waypoints: vec![to], reached: true });
+        return (Some(PathResult { waypoints: vec![to], reached: true }), 0);
     }
     let from_tile = Map::tile_of(from);
     let (start, start_moved) = if passable(map, domain, embark, from_tile) {
         (from_tile, false)
     } else {
-        (nearest_passable(map, domain, embark, from, START_SEARCH_RADIUS, Some(to))?, true)
+        match nearest_passable(map, domain, embark, from, START_SEARCH_RADIUS, Some(to)) {
+            Some(t) => (t, true),
+            None => return (None, 0),
+        }
     };
     let goal_tile = Map::tile_of(to);
     let (goal, goal_exact) = if passable(map, domain, embark, goal_tile) {
@@ -489,7 +539,7 @@ pub fn find_path_ex(map: &Map, domain: Domain, from: Vec2, to: Vec2, allow_embar
         } else {
             Vec::new() // already standing on the closest passable tile
         };
-        return Some(PathResult { waypoints, reached: reached_at(goal) });
+        return (Some(PathResult { waypoints, reached: reached_at(goal) }), 0);
     }
 
     // Direct line when nothing in between is blocked or costlier than the endpoints.
@@ -497,11 +547,11 @@ pub fn find_path_ex(map: &Map, domain: Domain, from: Vec2, to: Vec2, allow_embar
         let c0 = tile_cost(map, domain, embark, start.x, start.y).unwrap_or(1.0);
         let c1 = tile_cost(map, domain, embark, goal.x, goal.y).unwrap_or(1.0);
         if line_clear(map, domain, embark, from, goal_point, c0.max(c1)) {
-            return Some(PathResult { waypoints: vec![goal_point], reached: reached_at(goal) });
+            return (Some(PathResult { waypoints: vec![goal_point], reached: reached_at(goal) }), 0);
         }
     }
 
-    let tiles = astar(map, domain, embark, start, goal, max_nodes);
+    let (tiles, expanded) = astar(map, domain, embark, start, goal, max_nodes);
     let end = *tiles.last().unwrap_or(&start);
     let first = if start_moved { Map::center(start) } else { from };
     let mut wps = Vec::with_capacity(8);
@@ -516,7 +566,7 @@ pub fn find_path_ex(map: &Map, domain: Domain, from: Vec2, to: Vec2, allow_embar
             wps.push(to);
         }
     }
-    Some(PathResult { waypoints: wps, reached: reached_at(end) })
+    (Some(PathResult { waypoints: wps, reached: reached_at(end) }), expanded)
 }
 
 /// Reuse a groupmate's path: join `leader` (waypoints of a reached path, at least two)
@@ -577,4 +627,10 @@ pub fn solve_batch(map: &Map, reqs: &[PathRequest]) -> Vec<Option<Vec<Vec2>>> {
 pub fn solve_batch_ex(map: &Map, reqs: &[PathRequest], max_nodes: usize) -> Vec<Option<PathResult>> {
     use rayon::prelude::*;
     reqs.par_iter().with_min_len(2).map(|r| find_path_ex(map, r.domain, r.from, r.to, r.allow_embark, max_nodes)).collect()
+}
+
+/// Like `solve_batch_ex`, with each result's expanded-node count (`find_path_counted`).
+pub fn solve_batch_counted(map: &Map, reqs: &[PathRequest], max_nodes: usize) -> Vec<(Option<PathResult>, usize)> {
+    use rayon::prelude::*;
+    reqs.par_iter().with_min_len(2).map(|r| find_path_counted(map, r.domain, r.from, r.to, r.allow_embark, max_nodes)).collect()
 }
