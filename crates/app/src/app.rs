@@ -96,19 +96,26 @@ impl ApplicationHandler for App {
                     el.exit();
                     return;
                 }
-                let raw = r.egui_state.take_egui_input(&r.window);
-                let client = &mut self.client;
-                let out = r.egui_ctx.run_pass(raw, |ctx| client.ui(ctx));
-                r.egui_state.handle_platform_output(&r.window, out.platform_output);
-                let primitives = r.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
+                // Acquire the swapchain image BEFORE running egui: if the frame is
+                // skipped (common on macOS while the window is still appearing),
+                // egui's texture uploads for this pass would otherwise be lost and
+                // later partial updates would hit unallocated textures.
                 let frame = match r.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
                     wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        let size = r.window.inner_size();
+                        r.config.width = size.width.max(1);
+                        r.config.height = size.height.max(1);
                         r.surface.configure(&r.gpu.device, &r.config);
                         return;
                     }
                     _ => return,
                 };
+                let raw = r.egui_state.take_egui_input(&r.window);
+                let client = &mut self.client;
+                let out = r.egui_ctx.run_pass(raw, |ctx| client.ui(ctx));
+                r.egui_state.handle_platform_output(&r.window, out.platform_output);
+                let primitives = r.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
                 let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
                 r.renderer.on_events(&self.client.frame_events);
                 r.renderer.resize(&r.gpu, r.config.width, r.config.height);
