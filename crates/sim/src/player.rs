@@ -64,6 +64,9 @@ pub struct PlayerState {
     pub stats: PlayerStats,
     /// Index into the nation's city name list for the next founded city.
     pub next_city_name: usize,
+    /// Game time of the last `GameEvent::UnderAttack` sent to this player (combat throttle).
+    #[serde(default)]
+    pub last_under_attack: Option<f32>,
 }
 
 impl PlayerState {
@@ -111,6 +114,7 @@ impl PlayerState {
             score: 0.0,
             stats: PlayerStats::default(),
             next_city_name: 0,
+            last_under_attack: None,
         }
     }
 
