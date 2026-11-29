@@ -45,6 +45,7 @@ impl Headless {
         let out = self.egui_ctx.run_pass(raw, |ctx| client.ui(ctx));
         let primitives = self.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
         let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
+        self.renderer.on_events(&client.frame_events);
         self.renderer.render(
             &self.gpu,
             &view,

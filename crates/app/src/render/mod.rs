@@ -18,6 +18,21 @@ pub struct SceneParams<'a> {
     pub alpha: f32,
     /// Selected entity ids (for selection rings).
     pub selection: &'a [EntityId],
+    /// Entity under the mouse cursor (hover highlight).
+    pub hovered: Option<EntityId>,
+    /// Building placement ghost while the player is choosing a site.
+    pub placement: Option<PlacementGhost>,
+    /// Real (wall-clock) seconds since the client started, for animations.
+    pub real_time: f32,
+}
+
+/// Building placement preview.
+#[derive(Clone, Copy, Debug)]
+pub struct PlacementGhost {
+    pub building: BuildingTypeId,
+    /// Footprint origin (top-left tile).
+    pub origin: IVec2,
+    pub valid: bool,
 }
 
 pub struct EguiFrame {
@@ -42,6 +57,9 @@ impl Renderer {
         let egui = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
         Renderer { format, targets: SceneTargets::new(&gpu.device, format, w, h), terrain: None, terrain_key: None, egui }
     }
+
+    /// Feed this frame's simulation events (attacks, hits, deaths…) to the effects system.
+    pub fn on_events(&mut self, _events: &[GameEvent]) {}
 
     pub fn resize(&mut self, gpu: &Gpu, w: u32, h: u32) {
         if self.targets.size != (w.max(1), h.max(1)) {

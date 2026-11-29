@@ -110,6 +110,7 @@ impl ApplicationHandler for App {
                     _ => return,
                 };
                 let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                r.renderer.on_events(&self.client.frame_events);
                 r.renderer.resize(&r.gpu, r.config.width, r.config.height);
                 r.renderer.render(
                     &r.gpu,

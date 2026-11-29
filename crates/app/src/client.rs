@@ -49,11 +49,15 @@ pub struct Client {
     pub quit_requested: bool,
     /// Display scale (points -> pixels).
     pub pixels_per_point: f32,
+    /// Simulation events drained during the last `update` (renderer effects + UI notifications).
+    pub frame_events: Vec<GameEvent>,
+    /// Wall-clock seconds since start (animations).
+    pub real_time: f32,
 }
 
 impl Client {
     pub fn new(defs: Arc<Defs>) -> Client {
-        Client { defs, session: None, screen: Vec2::new(1600.0, 900.0), mouse: Vec2::ZERO, keys: HashSet::new(), quit_requested: false, pixels_per_point: 1.0 }
+        Client { defs, session: None, screen: Vec2::new(1600.0, 900.0), mouse: Vec2::ZERO, keys: HashSet::new(), quit_requested: false, pixels_per_point: 1.0, frame_events: Vec::new(), real_time: 0.0 }
     }
 
     pub fn start_match(&mut self, setup: MatchSetup, viewer: PlayerId) {
@@ -63,6 +67,8 @@ impl Client {
     /// Advance the simulation with a fixed timestep and apply continuous input (camera pan).
     pub fn update(&mut self, real_dt: f32) {
         let real_dt = real_dt.min(0.25);
+        self.real_time += real_dt;
+        self.frame_events.clear();
         let Some(s) = self.session.as_mut() else { return };
         // keyboard camera pan
         let mut pan = Vec2::ZERO;
@@ -100,7 +106,7 @@ impl Client {
         if steps == 8 {
             s.accumulator = 0.0;
         }
-        let _ = s.game.world.drain_events();
+        self.frame_events = s.game.world.drain_events();
     }
 
     pub fn on_event(&mut self, event: &WindowEvent, egui_consumed: bool) {
@@ -171,6 +177,9 @@ impl Client {
             viewer: s.viewer,
             alpha: s.alpha(),
             selection: &s.selection,
+            hovered: None,
+            placement: None,
+            real_time: self.real_time,
         })
     }
 }
