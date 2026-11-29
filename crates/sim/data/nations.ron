@@ -31,7 +31,7 @@
               effects: [Special("fast_capture"), UnitStat(units: Class(LightInfantry), stat: Speed, pct: 0.1)]),
           (name: "Spoils of the Holds", desc: "Every kill pays 25 % of the victim's cost in Gold.",
               effects: [Special("loot_on_kill")]),
-          (name: "Mountain Blood", desc: "Melee infantry +10 % hp.",
+          (name: "Mountain Blood", desc: "Light and heavy infantry (and other foot units) +10 % hp.",
               effects: [UnitStat(units: Armor(Infantry), stat: Hp, pct: 0.1)]),
       ],
       city_names: [
@@ -74,7 +74,7 @@
       ],
       city_names: [
           "Tal-Shirun", "Qasr Ilhar", "Sandmouth", "Zahrabad", "Mirage Wells", "Ashkari", "Dunehaven", "Ilmeret",
-          "Seven Palms", "Khemir", "Saffra", "Tamarisk Gate", "Burnished Rock",
+          "Seven Palms", "Qarameth", "Saffra", "Tamarisk Gate", "Burnished Rock",
       ],
       leader_names: [
           "Caravan-Queen Ilhara", "Qadim Sand-Eye", "Zarif the Wanderer", "Nazreen of the Wells", "Haddar Starguide",
@@ -147,7 +147,7 @@
       ],
       city_names: [
           "Ysmaren", "Thaloria", "Pellenis", "Ithrame", "Corenthe", "Myrrhaeum", "Asterion", "Kallidra", "Nerissa",
-          "Orphalis", "Selune", "Vathira", "Elyndra",
+          "Orphalis", "Selanthe", "Vathira", "Elyndra",
       ],
       leader_names: [
           "Archon Melantha", "Philorin the Sage", "Theodra Lampbearer", "Kallias Inkhand", "Sophrona of the Stoa",
@@ -176,7 +176,7 @@
           (name: "Heartwood", desc: "Timber rate +20 %.", effects: [GatherRate(res: Timber, pct: 0.2)]),
       ],
       city_names: [
-          "Brannoch", "Dun Morrow", "Caer Ellis", "Glenwyrd", "Thornvale", "Ashgrove", "Mossbarrow", "Rowan Hill",
+          "Brannoch", "Dun Arrach", "Caer Ellis", "Glenwyrd", "Thornvale", "Ashgrove", "Mossbarrow", "Rowan Hill",
           "Larchmere", "Fernwhistle", "Oakhollow", "Wyrmwood", "Tir Calla",
       ],
       leader_names: [
@@ -208,7 +208,7 @@
               effects: [BuildingStat(buildings: Building("dock"), stat: Hp, pct: 0.5)]),
       ],
       city_names: [
-          "Pelloria", "Marenza", "Calypte", "Seabright", "Olivane", "Tessara", "Coralis", "Portelle", "Saltmarsh",
+          "Pelloria", "Marenza", "Calypte", "Seabright", "Olivane", "Tessara", "Coralis", "Portelle", "Brinefold",
           "Gullhaven", "Azurine", "Shellcove", "Wavecrest",
       ],
       leader_names: [

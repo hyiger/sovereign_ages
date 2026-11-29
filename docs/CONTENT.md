@@ -116,8 +116,8 @@ dps = damage / cooldown before bonuses and armor. Damage dealt = damage x bonus 
 | Era | Unit | Cost | Pop | HP | Armor | Dmg | Cd | dps | Range | Speed | Bonus | Abilities | Model |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 0 | Scout (`scout`) | 50F | 1 | 75 | 0.05 | - | - | - | - | 3.8 |  | Detector | scout |
-| 4 | Explorer (`explorer`) | 60F 20G | 1 | 125 | 0.1 | - | - | - | - | 4.0 |  | Detector | scout |
-| 6 | Recon Vehicle (`recon_vehicle`) | 40O 30U | 1 | 230 | 0.25 | - | - | - | - | 4.3 |  | Detector | armored_car |
+| 4 | Explorer (`explorer`) | 60F 20G | 1 | 125 | 0.1 | - | - | - | - | 3.8 |  | Detector | scout |
+| 6 | Recon Vehicle (`recon_vehicle`) | 40O 30U | 1 | 230 | 0.25 | - | - | - | - | 4.0 |  | Detector | armored_car |
 
 **Spy** (`spy`, class Spy) - Hidden agent: detects enemy spies and sabotages buildings.
 
@@ -145,7 +145,7 @@ dps = damage / cooldown before bonuses and armor. Damage dealt = damage x bonus 
 | 4 | Grenadier (`grenadier`) | 65F 45O 25G | 1 | 130 | 0.068 | 17.1 | 1.6 | 10.7 | 2.5 | 2.2 | x1.5 Ranged, x1.5 Siege | Capture | musket |
 | 5 | Ranger (`ranger`) | 75F 60O 35G | 1 | 152 | 0.08 | 15.4 | 1.2 | 12.8 | 2.5 | 2.2 | x1.5 Ranged, x1.5 Siege | Capture | rifle |
 | 6 | Shock Trooper (`shock_trooper`) | 85F 75O 50G | 1 | 179 | 0.092 | 12.3 | 0.8 | 15.4 | 2.5 | 2.2 | x1.5 Ranged, x1.5 Siege | Capture | rifle |
-| 7 | Commando (`commando`) | 105F 90O 65G | 1 | 215 | 0.104 | 14.8 | 0.8 | 18.5 | 2.8 | 2.4 | x1.5 Ranged, x1.5 Siege | Capture | rifle |
+| 7 | Commando (`commando`) | 105F 90O 65G | 1 | 215 | 0.104 | 14.8 | 0.8 | 18.5 | 2.8 | 2.2 | x1.5 Ranged, x1.5 Siege | Capture | rifle |
 
 **Heavy Infantry** (`heavy_inf`, class HeavyInfantry) - Spears to pikes to anti-tank teams; x2 vs cavalry, anti-tank tiers x3 vs armor.
 
@@ -183,7 +183,7 @@ dps = damage / cooldown before bonuses and armor. Damage dealt = damage x bonus 
 | 4 | Sabreur (`sabreur`) | 80F 55O 45G | 1 | 184 | 0.098 | 14.1 | 1.3 | 10.8 | 0.7 | 3.6 | x2 Ranged, x2 Siege |  | cav_light |
 | 5 | Mounted Rifles (`mounted_rifles`) | 100F 70O 55G | 1 | 211 | 0.11 | 16.9 | 1.3 | 13.0 | 2.5 | 3.6 | x2 Ranged, x2 Siege |  | cav_light |
 | 6 | Armored Car (`armored_car`) | 125O 55G 100U | 1 | 207 | 0.28 | 9.4 | 0.6 | 15.7 | 4.5 | 3.9 | x2 Ranged, x2 Siege |  | armored_car |
-| 7 | Strike Rover (`strike_rover`) | 160O 70G 125U | 1 | 256 | 0.3 | 11.2 | 0.6 | 18.7 | 5 | 4.2 | x2 Ranged, x2 Siege |  | armored_car |
+| 7 | Strike Rover (`strike_rover`) | 160O 70G 125U | 1 | 256 | 0.3 | 11.2 | 0.6 | 18.7 | 5 | 4.0 | x2 Ranged, x2 Siege |  | armored_car |
 
 **Heavy Cavalry** (`heavy_cav`, class HeavyCavalry) - Shock cavalry; x1.5 vs infantry, beaten by heavy infantry.
 
@@ -214,7 +214,7 @@ dps = damage / cooldown before bonuses and armor. Damage dealt = damage x bonus 
 | 3 | Trebuchet (`trebuchet`) | 140T 80O | 2 | 230 | 0.1 | 44 | 5 | 8.8 | 11 | 1.3 | x4 Building |  | trebuchet |
 | 4 | Bombard (`bombard`) | 95T 125O 55G | 2 | 270 | 0.15 | 52 | 4.8 | 10.8 | 10 | 1.4 | x4 Building |  | cannon |
 | 5 | Field Cannon (`field_cannon`) | 120T 155O 70G | 2 | 310 | 0.15 | 56 | 4.2 | 13.3 | 11 | 1.8 | x4 Building |  | cannon |
-| 6 | Howitzer (`howitzer`) | 215O 85G 130U | 2 | 360 | 0.2 | 70 | 4.3 | 16.3 | 13 | 2.4 | x4 Building |  | artillery |
+| 6 | Howitzer (`howitzer`) | 215O 85G 130U | 2 | 360 | 0.2 | 70 | 4.3 | 16.3 | 13 | 2.8 | x4 Building |  | artillery |
 | 7 | Rocket Artillery (`rocket_artillery`) | 270O 105G 160U | 2 | 430 | 0.25 | 64 | 3.6 | 17.8 | 14 | 3.0 | x4 Building |  | rocket_artillery |
 
 **Anti-Air** (`anti_air`, class AntiAir) - Ground air defence; x3 vs aircraft.
@@ -279,7 +279,7 @@ dps = damage / cooldown before bonuses and armor. Damage dealt = damage x bonus 
 
 | Era | Unit | Cost | Pop | HP | Armor | Dmg | Cd | dps | Range | Speed | Bonus | Abilities | Model |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 7 | Attack Helicopter (`attack_helicopter`) | 160O 100G 150U | 1 | 480 | 0.2 | 36 | 1.6 | 22.5 | 6 | 6.5 | x2 Armored |  | helicopter |
+| 7 | Attack Helicopter (`attack_helicopter`) | 160O 100G 150U | 1 | 480 | 0.2 | 36 | 1.6 | 22.5 | 6 | 7.0 | x2 Armored |  | helicopter |
 
 ### 3.3 Leaders
 
@@ -288,11 +288,11 @@ Granted when a government is adopted (pop 0, free); respawn at the Capitol 60 s 
 | Government | Leader | Era | HP | Dmg | Range | Speed | Abilities | Description |
 |---|---|---|---|---|---|---|---|---|
 | council | Elder Chief (`chief`) | 0 | 380 | 12 | 0.6 | 2.6 | Rally(radius: 8, damage_pct: 0.2, duration: 20, cooldown: 90); Heal(radius: 6, heal_per_sec: 1.5) | Revered elder who rallies warriors (+20 % damage) and tends the wounded around him. |
-| warhost | Warlord (`warlord`) | 0 | 450 | 15 | 0.7 | 3.3 | ForcedMarch(radius: 9, speed_pct: 0.3, duration: 20, cooldown: 90); Regenerate(per_sec: 3) | Mounted war leader who drives the host on forced marches (+30 % speed). |
+| warhost | Warlord (`warlord`) | 0 | 450 | 15 | 0.7 | 3.3 | ForcedMarch(radius: 9, speed_pct: 0.3, duration: 20, cooldown: 90); Supply(radius: 7, heal_per_sec: 1) | Mounted war leader who drives the host on forced marches (+30 % speed); the war band lives off the land around him. |
 | trade_league | Grand Factor (`factor`) | 2 | 600 | 18 | 5 | 2.8 | Entrench(radius: 8, armor_add: 0.2, duration: 25, cooldown: 90); Supply(radius: 8, heal_per_sec: 1.5) | League magnate whose purse keeps an army fed and dug in (+0.2 armor). |
 | high_throne | High Marshal (`high_marshal`) | 2 | 700 | 24 | 0.7 | 3.4 | Rally(radius: 10, damage_pct: 0.25, duration: 25, cooldown: 80); Supply(radius: 7, heal_per_sec: 1) | The throne's armoured champion; a battle cry lifts damage by 25 %. |
 | assembly | First Chancellor (`chancellor`) | 4 | 850 | 26 | 5.5 | 3.0 | Entrench(radius: 10, armor_add: 0.25, duration: 25, cooldown: 80); Heal(radius: 8, heal_per_sec: 3) | Elected leader who inspires citizens to hold fast (+0.25 armor) and runs field hospitals. |
-| directorate | Iron Director (`iron_director`) | 4 | 1000 | 30 | 5.5 | 3.2 | ForcedMarch(radius: 12, speed_pct: 0.35, duration: 25, cooldown: 80); Rally(radius: 12, damage_pct: 0.15, duration: 20, cooldown: 80) | Grim commander of the Directorate: forced marches (+35 % speed) and a second, lesser rally. |
+| directorate | Iron Director (`iron_director`) | 4 | 1000 | 30 | 5.5 | 3.2 | ForcedMarch(radius: 12, speed_pct: 0.35, duration: 25, cooldown: 80); Supply(radius: 10, heal_per_sec: 2.5) | Grim commander of the Directorate: forced marches (+35 % speed) and rail-fed supply for every unit near him. |
 
 ## 4. Counter chart
 
@@ -422,13 +422,13 @@ One of each per match; 5x5, border radius 12, built in own territory.
 | The Ember Ziggurat (`wonder_ziggurat`) | 0 Founding | 180F 405T 315O | 120 | 5000 | 6 | pop cap +10; +30 Food/min | A stepped tower of baked brick crowned with a fire that has never gone out. |
 | The Tide Colossus (`wonder_colossus`) | 1 Bronze | 505T 440O 315G | 135 | 5600 | 7 | naval units hp +20 %; caravan income +20 %; fishing boats gather rate +20 % | A bronze giant astride the harbour mouth. |
 | The Verdant Terraces (`wonder_terraces`) | 2 Iron | 355F 525T 530O 355G | 150 | 6200 | 8 | Food gather rate +15 %; Food cap +15 % | Hanging gardens watered by a hundred aqueducts. |
-| The Hall of Ten Thousand Scrolls (`wonder_scrolls`) | 2 Iron | 355F 525T 530O 355G | 150 | 6200 | 8 | research cost -15 %; Knowledge cap +60/min | The first great library. |
+| The Hall of Ten Thousand Scrolls (`wonder_scrolls`) | 2 Iron | 355F 525T 530O 355G | 150 | 6200 | 8 | research cost -10 %; Knowledge cap +60/min | The first great library. |
 | The Thousand-Step Bastion (`wonder_bastion`) | 3 Feudal | 740T 865O 495G 370K | 165 | 6800 | 10 | all buildings hp +20 %; defensive buildings damage +20 %; attrition dealt +50 % | A mountain stair of walls and gates. |
-| The Sunspire Observatory (`wonder_sunspire`) | 4 Renaissance | 690F 1040O 1035G 690K | 180 | 7400 | 12 | all units sight +20 %; era advance cost -15 %; Knowledge gather rate +15 % | A brass-domed tower that maps the heavens. |
+| The Great Orrery (`wonder_orrery`) | 4 Renaissance | 690F 1040O 1035G 690K | 180 | 7400 | 12 | all units sight +20 %; era advance cost -15 %; Knowledge gather rate +15 % | A brass-domed tower that maps the heavens. |
 | The Concord Hall (`wonder_concord`) | 4 Renaissance | 690F 1040O 1035G 690K | 180 | 7400 | 12 | city limit +1; territory radius +20 %; +60 Gold/min | Parliament of a hundred provinces. |
 | The Brass Exchange (`wonder_exchange`) | 5 Steam | 970T 1695O 1450G 725K | 195 | 8000 | 14 | market prices +30 % in your favour; Gold cap +30 %; +90 Gold/min | A steam-driven trading floor of clattering tickers. |
-| The Skyforge (`wonder_skyforge`) | 6 Machine | 2370O 2035G 1015K 1355U | 210 | 8600 | 16 | military units time -20 %; aircraft cost -15 %; armored units hp +10 % | A cathedral of furnaces and gantries. |
-| The Lattice Archive (`wonder_lattice`) | 7 Digital | 2845O 2845G 2370K 1425U | 225 | 9200 | 20 | research cost -20 %; research time -25 %; Knowledge gather rate +20 %; pop cap +10 | A glass mountain of humming data vaults. |
+| The Furnace Cathedral (`wonder_furnace`) | 6 Machine | 2370O 2035G 1015K 1355U | 210 | 8600 | 16 | military units time -20 %; aircraft cost -15 %; armored units hp +10 % | A cathedral of furnaces and gantries. |
+| The Lattice Archive (`wonder_lattice`) | 7 Digital | 2845O 2845G 2370K 1425U | 225 | 9200 | 20 | research cost -10 %; research time -25 %; Knowledge gather rate +20 %; pop cap +10 | A glass mountain of humming data vaults. |
 
 Total wonder points available: 113 (default wonder victory: 80).
 
@@ -470,9 +470,9 @@ Total wonder points available: 113 (default wonder victory: 80).
 | Herbal Lore (`herbal_lore`) | temple | 1 | 90F 65T 65G | 33 | - | healing +25 % |
 | Pilgrim Roads (`pilgrim_roads`) | temple | 3 | 200F 150G 150K | 49 | herbal_lore | territory radius +10 %; attrition taken -15 % |
 | Field Hospitals (`field_hospitals`) | temple | 5 | 360F 270G 270K | 65 | pilgrim_roads | healing +50 %; attrition taken -10 % |
-| Drill (`drill`) | barracks | 0 | 90F 60T | 25 | - | infantry (melee) hp +10 % |
+| Drill (`drill`) | barracks | 0 | 90F 60T | 25 | - | infantry-class units hp +10 % |
 | Conscription (`conscription`) | barracks | 3 | 250F 150G 100K | 49 | drill | light infantry time -25 %; heavy infantry time -25 %; ranged infantry time -25 % |
-| Combined Arms (`combined_arms`) | barracks | 6 | 560F 420O 420G | 73 | conscription | infantry (melee) damage +10 %; ranged units damage +10 % |
+| Combined Arms (`combined_arms`) | barracks | 6 | 560F 420O 420G | 73 | conscription | infantry-class units damage +10 %; ranged units damage +10 % |
 | Fletching (`fletching`) | range | 1 | 90F 130T | 33 | - | ranged infantry damage +10 %; ranged cavalry damage +10 % |
 | Rifling (`rifling`) | range | 5 | 270F 360O 270K | 65 | fletching | ranged infantry range +10 %; ranged infantry damage +5 % |
 | Stirrups (`stirrups`) | stable | 2 | 160F 160O | 41 | - | cavalry hp +10 % |
@@ -495,11 +495,11 @@ Total wonder points available: 113 (default wonder victory: 80).
 | Nation | Powers | Unique units |
 |---|---|---|
 | **Valdren** (`valdren`, Valdrish) A patient river kingdom of locks, mills and terraced fields. The Valdrish build slowly and carefully, and what they build lasts a thousand years. | **Founders' Stores**: Start with +150 Food, +150 Timber and +50 Ore.<br>**Many Hands**: Start with 2 extra workers.<br>**Old Masons**: Wonders cost 20 % less and rise 20 % faster. | **Lockwarden** (`lockwarden`, heavy_inf era 4, replaces bayonet_guard): Valdrish canal militia in steel cuirasses; tougher than any bayonet line. |
-| **Korrath Holds** (`korrath`, Korrathi) Mountain clans who carve their halls into the living rock. Every Korrathi is raised to storm a gate and carry home its treasure. | **Storm the Gates**: Capture cities in half the time; light infantry +10 % speed.<br>**Spoils of the Holds**: Every kill pays 25 % of the victim's cost in Gold.<br>**Mountain Blood**: Melee infantry +10 % hp. | **Crag Reaver** (`crag_reaver`, light_inf era 1, replaces skirmisher): Axe-swinging highland raider who bounds over rough ground.<br>**Ironpeak Halberdier** (`ironpeak_halberdier`, heavy_inf era 3, replaces halberdier): Hold-guard in mountain iron; shrugs off charges and blows alike. |
+| **Korrath Holds** (`korrath`, Korrathi) Mountain clans who carve their halls into the living rock. Every Korrathi is raised to storm a gate and carry home its treasure. | **Storm the Gates**: Capture cities in half the time; light infantry +10 % speed.<br>**Spoils of the Holds**: Every kill pays 25 % of the victim's cost in Gold.<br>**Mountain Blood**: Light and heavy infantry (and other foot units) +10 % hp. | **Crag Reaver** (`crag_reaver`, light_inf era 1, replaces skirmisher): Axe-swinging highland raider whose great axe bites deeper than any lowland blade.<br>**Ironpeak Halberdier** (`ironpeak_halberdier`, heavy_inf era 3, replaces halberdier): Hold-guard in mountain iron; shrugs off charges and blows alike. |
 | **Ostmere** (`ostmere`, Ostmeric) Seafarers of the grey northern fjords who row wherever there is plunder. They live off any shore they land on and never go hungry. | **Raiders' Endurance**: Your units never suffer attrition.<br>**Longship Wrights**: Ships train 25 % faster and sail 10 % faster. | **Shorebreaker** (`shorebreaker`, light_inf era 2, replaces swordsman): Sea-raider who leaps from the longships; heals between raids.<br>**Wavewolf Longship** (`wavewolf_longship`, light_ship era 3, replaces war_cog): Shallow-draft dragon ship: the fastest hull of its age. |
 | **Tal-Shirun** (`tal_shirun`, Shiruni) A confederacy of oasis cities bound together by caravan roads. The Shiruni navigate the dunes by the stars and trade with everyone. | **Star Roads**: Caravans +25 % income, +50 % sight and reveal their routes.<br>**Oasis Wells**: Gold cap +20 %; units take 25 % less attrition. | **Dune Caravan** (`dune_caravan`, caravan era 1, replaces caravan): Long-legged desert beasts: faster trade runs (more Gold per minute) and hardier packs.<br>**Dune Rider** (`dune_rider`, light_cav era 2, replaces outrider): Desert raider on a tireless mount; also unnerves other horses. |
 | **Ombrasa** (`ombrasa`, Ombrasan) A rain-forest kingdom ruled from palaces of carved hardwood. Its war elephants are the terror of every neighbour. | **Canopy Lords**: Timber rate +15 %.<br>**Beasts of War**: Heavy cavalry +10 % hp and 10 % cheaper.<br>**Sacred Groves**: Healing +40 %. | **Thunder-Tusk** (`thunder_tusk`, heavy_cav era 2, replaces mailed_rider): Armoured war elephant: slow, enormous, and murderous to infantry and gates.<br>**Howdah Gunner** (`howdah_gunner`, ranged_cav era 4, replaces carbineer): Elephant carrying a swivel-gun platform; a walking fortress. |
-| **Mhorvane** (`mhorvane`, Mhorvic) Horse clans of the endless grass sea who count wealth in herds. A Mhorvic child rides before it walks. | **Endless Herds**: Cavalry regenerate out of combat and cost 10 % less.<br>**Wind of the Steppe**: Cavalry +10 % speed. | **Windrider** (`windrider`, ranged_cav era 2, replaces horse_archer): Steppe archer who can loose arrows at full gallop; out-ranges all horse.<br>**Plains Sabre** (`plains_sabre`, light_cav era 4, replaces sabreur): Horde lancer with a remount string; fresh horses on every raid. |
+| **Mhorvane** (`mhorvane`, Mhorvic) Horse clans of the endless grass sea who count wealth in herds. A Mhorvic child rides before it walks. | **Endless Herds**: Cavalry regenerate out of combat and cost 10 % less.<br>**Wind of the Steppe**: Cavalry +10 % speed. | **Gale Archer** (`gale_archer`, ranged_cav era 2, replaces horse_archer): Steppe archer who can loose arrows at full gallop; out-ranges all horse.<br>**Plains Sabre** (`plains_sabre`, light_cav era 4, replaces sabreur): Horde lancer with a remount string; fresh horses on every raid. |
 | **Caldessa** (`caldessa`, Caldessan) A lagoon republic of bankers, glassblowers and hired captains. In Caldessa everything has a price, including victory. | **Counting Houses**: Market prices 25 % better; +15 Gold/min.<br>**Charter Fleets**: Caravan income +15 %, Gold cap +25 %.<br>**Hired Swords**: Military units train 10 % faster. | **Gilded Arquebusier** (`gilded_arquebusier`, ranged_inf era 4, replaces musketeer): Well-paid mercenary marksman with a long-barrelled gun.<br>**Treasure Galleon** (`treasure_galleon`, heavy_ship era 4, replaces ship_of_the_line): Armed merchant galleon; tough hull and a war chest for its crew. |
 | **Ysmaren** (`ysmaren`, Ysmarene) White-marble city-states where philosophers argue in every square. Their libraries are older than most kingdoms. | **Lamp of Learning**: Scholars produce 50 % more Knowledge.<br>**Disputation Halls**: Research costs 10 % less.<br>**Inkwell Treasury**: Start with +100 Knowledge. | **Starfall Trebuchet** (`starfall_trebuchet`, siege era 3, replaces trebuchet): Engine calibrated by astronomers: unmatched range and accuracy. |
 | **Zerath** (`zerathi`, Zerathi) A vast empire governed by examinations, ledgers and road-posts. Its emperors found cities the way others plant trees. | **Twin Capitals**: Start the game with a second City Center.<br>**Imperial Surveyors**: Borders +15 %. | **Lacquered Guard** (`lacquered_guard`, heavy_inf era 1, replaces shieldbearer): Imperial guardsman in layered lacquer armour; drilled to perfection.<br>**Fire-Lance Cart** (`fire_lance_cart`, siege era 4, replaces bombard): Cart of massed gunpowder rockets: weaker walls-breaker, terrifying vs troops. |
@@ -511,14 +511,14 @@ Total wonder points available: 113 (default wonder victory: 80).
 | **Iridane** (`iridane`, Iridani) Terraced highland cities built close to the stars they study. Every Iridani building doubles as an observatory. | **Star Charts**: Every standing building yields +1 Knowledge/min.<br>**Watchers on the Peaks**: All units +15 % sight; towers and forts +15 % range. | **Star Crossbow** (`star_crossbow`, ranged_inf era 3, replaces crossbowman): Highland crossbow with a sighting quadrant; strikes from far away. |
 | **Orrowyn** (`orrowyn`, Orrowynish) Silent wardens of the deep woods who never miss. An Orrowynish archer is trained from the age of five. | **Fletchers' Guild**: Ranged infantry cost 15 % less.<br>**Long Draw**: Ranged infantry +10 % range. | **Leafshadow Archer** (`leafshadow_archer`, ranged_inf era 0, replaces slinger): Woodland bow-warden; the first true archer, long before others. |
 | **Vey Tamar** (`vey_tamar`, Tamari) Stilt-villages scattered across a fog-bound marsh of healing springs. Outsiders sicken in the mire; the Tamari thrive in it. | **Healing Waters**: Units heal inside your borders; healing +25 %.<br>**Marsh Wardens**: Attrition inflicted +25 %, attrition taken -25 %. | **Marsh Stalker** (`marsh_stalker`, light_inf era 3, replaces free_blade): Mud-daubed ambusher, invisible until it strikes. |
-| **Calvenor** (`calvenor`, Calvenese) Smoke-wreathed valleys of canals, pumps and clockwork. Calvenese engineers will build anything, anywhere, quickly. | **Engineers' Corps**: Builders work 25 % faster.<br>**Production Lines**: Military units train 10 % faster; armored units cost 10 % less.<br>**Fuel Prospectors**: Fuel rate +20 %. | **Skyhawk** (`skyhawk`, fighter era 6, replaces fighter): Calvenese racing-engine fighter: faster climb, heavier guns. |
+| **Calvenor** (`calvenor`, Calvenese) Smoke-wreathed valleys of canals, pumps and clockwork. Calvenese engineers will build anything, anywhere, quickly. | **Engineers' Corps**: Builders work 25 % faster.<br>**Production Lines**: Military units train 10 % faster; armored units cost 10 % less.<br>**Fuel Prospectors**: Fuel rate +20 %. | **Gearhawk** (`gearhawk`, fighter era 6, replaces fighter): Calvenese racing-engine fighter: faster climb, heavier guns. |
 
 ### 8.1 Unique unit statistics vs the tier they replace
 
 | Unique | Nation | Replaces | HP | Dmg | Range | Speed | Cost | Twist |
 |---|---|---|---|---|---|---|---|---|
 | Lockwarden | valdren | Bayonet Guard | 188 -> 226 | 12.8 -> 12.8 | 1 -> 1 | 2.0 -> 2 | 70F 55O 30G -> 75F 60O 30G |  |
-| Crag Reaver | korrath | Skirmisher | 76 -> 76 | 7.4 -> 8.5 | 0.6 -> 0.6 | 2.2 -> 2.4 | 40F 30T -> 40F 30T |  |
+| Crag Reaver | korrath | Skirmisher | 76 -> 76 | 7.4 -> 8.5 | 0.6 -> 0.6 | 2.2 -> 2.2 | 40F 30T -> 40F 30T |  |
 | Ironpeak Halberdier | korrath | Halberdier | 161 -> 185 | 10.6 -> 10.6 | 0.6 -> 0.6 | 2.0 -> 2 | 55F 25T 45O -> 55F 25T 45O |  |
 | Shorebreaker | ostmere | Swordsman | 84 -> 92 | 8.9 -> 9.8 | 0.6 -> 0.6 | 2.2 -> 2.2 | 45F 15T 25O -> 45F 15T 25O | +Regenerate |
 | Wavewolf Longship | ostmere | War Cog | 328 -> 328 | 16.4 -> 18.4 | 6.5 -> 6.5 | 3.6 -> 4.1 | 145T 50G -> 145T 50G |  |
@@ -526,8 +526,8 @@ Total wonder points available: 113 (default wonder victory: 80).
 | Dune Rider | tal_shirun | Outrider | 122 -> 134 | 9.8 -> 9.8 | 0.7 -> 0.7 | 3.6 -> 3.8 | 55F 35O 25G -> 55F 35O 25G | x2 Ranged, x2 Siege, x1.25 Cavalry |
 | Thunder-Tusk | ombrasa | Mailed Rider | 188 -> 273 | 15.8 -> 17.4 | 0.7 -> 0.7 | 3.3 -> 2.6 | 65F 60O 45G -> 75F 70O 50G | x1.5 Infantry, x1.5 Building |
 | Howdah Gunner | ombrasa | Carbineer | 208 -> 312 | 17 -> 18.7 | 5 -> 5 | 3.5 -> 2.7 | 80F 30T 50O 50G -> 90F 35T 55O 55G |  |
-| Windrider | mhorvane | Horse Archer | 140 -> 140 | 11.8 -> 13 | 5 -> 6 | 3.5 -> 3.8 | 60F 25T 25O 25G -> 60F 25T 25O 25G |  |
-| Plains Sabre | mhorvane | Sabreur | 184 -> 202 | 14.1 -> 15.5 | 0.7 -> 0.7 | 3.6 -> 3.9 | 80F 55O 45G -> 80F 55O 45G |  |
+| Gale Archer | mhorvane | Horse Archer | 140 -> 140 | 11.8 -> 13 | 5 -> 6 | 3.5 -> 3.8 | 60F 25T 25O 25G -> 60F 25T 25O 25G |  |
+| Plains Sabre | mhorvane | Sabreur | 184 -> 202 | 14.1 -> 15.5 | 0.7 -> 0.7 | 3.6 -> 3.8 | 80F 55O 45G -> 80F 55O 45G |  |
 | Gilded Arquebusier | caldessa | Musketeer | 104 -> 104 | 18.1 -> 20.8 | 5.5 -> 6.5 | 2.0 -> 2 | 55F 30T 30O 30G -> 60F 30T 30O 30G |  |
 | Treasure Galleon | caldessa | Ship of the Line | 788 -> 985 | 43.5 -> 43.5 | 8 -> 8 | 2.7 -> 2.7 | 205T 100O 100G -> 205T 100O 100G |  |
 | Starfall Trebuchet | ysmaren | Trebuchet | 230 -> 230 | 44 -> 50.6 | 11 -> 13 | 1.3 -> 1.3 | 140T 80O -> 140T 80O |  |
@@ -545,22 +545,22 @@ Total wonder points available: 113 (default wonder victory: 80).
 | Star Crossbow | iridane | Crossbowman | 86 -> 86 | 16.6 -> 18.3 | 6.5 -> 8 | 2.0 -> 2 | 40F 50T 25G -> 40F 50T 25G |  |
 | Leafshadow Archer | orrowyn | Slinger | 50 -> 50 | 7 -> 8.4 | 5.5 -> 6 | 2.0 -> 2 | 20F 40T -> 20F 40T |  |
 | Marsh Stalker | vey_tamar | Free Blade | 104 -> 104 | 10.7 -> 11.2 | 0.6 -> 0.6 | 2.2 -> 2.2 | 55F 20T 30O -> 55F 20T 30O | +Stealth |
-| Skyhawk | calvenor | Propeller Fighter | 320 -> 320 | 12 -> 14.4 | 5 -> 5 | 9.0 -> 10 | 130O 80G 110U -> 130O 80G 110U |  |
+| Gearhawk | calvenor | Propeller Fighter | 320 -> 320 | 12 -> 14.4 | 5 -> 5 | 9.0 -> 10 | 130O 80G 110U -> 130O 80G 110U |  |
 
 ### 8.2 City and leader names
 
 * **Valdren** - cities: Valdmoor, Ostwyke, Harrowmere, Linden Ford, Saltbridge, Greywater, Mellingham, Eddisford, Tannerholt, Brightlock, Rookhaven, Wendmoor, Allerby, Coldharrow. Leaders: Queen Aldreda the Patient, King Corwin Lockwright, Hesper Vald, Edmar the Builder, Isolde Greywater, Bertram Mellings.
 * **Korrath Holds** - cities: Korr Dun, Gravelhold, Hammerdeep, Ironcrag, Stonevault, Brakkar, Deephollow, Thunmar, Skarnhold, Granite Gate, Emberhold, Durak Pass, Highcairn. Leaders: Thane Borga, Ulfrida Stonehand, Grimvald the Red, Hakka Ironjaw, Brunhal Deepdelver, Sigrun Cragborn.
 * **Ostmere** - cities: Ostmere, Fjallvik, Skerholm, Grimshaven, Ravensund, Tidevall, Saltvik, Wavehold, Ulvsted, Frostharbor, Kelpness, Stormwick, Breakwater. Leaders: Jarl Eirik Saltbeard, Ragna Wavecaller, Torvald Ostmar, Helka the Grey, Sten Ravensson, Asta Keelbreaker.
-* **Tal-Shirun** - cities: Tal-Shirun, Qasr Ilhar, Sandmouth, Zahrabad, Mirage Wells, Ashkari, Dunehaven, Ilmeret, Seven Palms, Khemir, Saffra, Tamarisk Gate, Burnished Rock. Leaders: Caravan-Queen Ilhara, Qadim Sand-Eye, Zarif the Wanderer, Nazreen of the Wells, Haddar Starguide, Samira Dunewalker.
+* **Tal-Shirun** - cities: Tal-Shirun, Qasr Ilhar, Sandmouth, Zahrabad, Mirage Wells, Ashkari, Dunehaven, Ilmeret, Seven Palms, Qarameth, Saffra, Tamarisk Gate, Burnished Rock. Leaders: Caravan-Queen Ilhara, Qadim Sand-Eye, Zarif the Wanderer, Nazreen of the Wells, Haddar Starguide, Samira Dunewalker.
 * **Ombrasa** - cities: Ombrasa, Kessuvi, Tamboro, Lumora Falls, Vashango, Iriketa, Mbelo Ridge, Sangadu, Okowa, Zimbari, Rainhollow, Tuskgate, Fernmouth. Leaders: Queen Nyamba Tusk-Crowned, King Obaru, Selenka of the Canopy, Mwenda Rainmaker, Ishola the Elephant-Lord, Taziri Vine-Wise.
 * **Mhorvane** - cities: Mhorgal, Windmarch, Yurtstead, Altun Bar, Grassfire, Silvermane, Hoofreach, Sky Camp, Kharun, Ossut, Blue Horse Ford, Ulgat, Tall Grass. Leaders: Khan Batur Windborn, Oyuna Swiftbow, Jochar the Rider, Sarnai of the Herds, Kuldar Stormhoof, Altani Bowmaiden.
 * **Caldessa** - cities: Caldessa, Porto Varre, Lucenza, Miravella, Sant'Orlo, Belcaro, Torremare, Ambreccia, Vallena, Corvaso, Fiorgento, Sestriva, Lantera. Leaders: Magnifica Livia Orsenna, Ser Cosimo Belcaro, Primo Teobaldo Marr, Donna Serafina Gilt, Ser Orlando Vallena, Lady Bianca Coinwright.
-* **Ysmaren** - cities: Ysmaren, Thaloria, Pellenis, Ithrame, Corenthe, Myrrhaeum, Asterion, Kallidra, Nerissa, Orphalis, Selune, Vathira, Elyndra. Leaders: Archon Melantha, Philorin the Sage, Theodra Lampbearer, Kallias Inkhand, Sophrona of the Stoa, Demetrion Starward.
+* **Ysmaren** - cities: Ysmaren, Thaloria, Pellenis, Ithrame, Corenthe, Myrrhaeum, Asterion, Kallidra, Nerissa, Orphalis, Selanthe, Vathira, Elyndra. Leaders: Archon Melantha, Philorin the Sage, Theodra Lampbearer, Kallias Inkhand, Sophrona of the Stoa, Demetrion Starward.
 * **Zerath** - cities: Zerath, Pashmar, Ivanshar, Kuristan, Jade Gate, Saffron Seat, Darvesh, Hazarak, Tirazan, Esfaran, Shahrevan, Orumi, Pearl Terrace. Leaders: Empress Roshana, Emperor Darvan the Measured, Minister Tavir, Empress Navira, Emperor Kesrom, Regent Amitra.
-* **Brannoch** - cities: Brannoch, Dun Morrow, Caer Ellis, Glenwyrd, Thornvale, Ashgrove, Mossbarrow, Rowan Hill, Larchmere, Fernwhistle, Oakhollow, Wyrmwood, Tir Calla. Leaders: High Chief Morwen, Branoc the Tall, Elowen Oakheart, Fergal Thornspear, Cadha Mistwalker, Rhun Bearcloak.
+* **Brannoch** - cities: Brannoch, Dun Arrach, Caer Ellis, Glenwyrd, Thornvale, Ashgrove, Mossbarrow, Rowan Hill, Larchmere, Fernwhistle, Oakhollow, Wyrmwood, Tir Calla. Leaders: High Chief Morwen, Branoc the Tall, Elowen Oakheart, Fergal Thornspear, Cadha Mistwalker, Rhun Bearcloak.
 * **Akkora** - cities: Akkora, Ashkur, Emberreach, Cinder Gate, Basalt Throne, Kurgal, Smelterhold, Obsidian Rim, Narsu, Pyrrak, Forgewell, Lavaford, Sulfurmouth. Leaders: Forge-King Urzak, Ishtava Flamehand, Belzor the Smith, Kirra Ashborn, Tazmun Cinderlord, Ninsar Anvilwise.
-* **Pelloria** - cities: Pelloria, Marenza, Calypte, Seabright, Olivane, Tessara, Coralis, Portelle, Saltmarsh, Gullhaven, Azurine, Shellcove, Wavecrest. Leaders: Admiral Cassia Brine, Lord Teodor Gull, Navarch Iliana, Captain-Regent Marcen, Lady Seraphine Wave, Admiral Doran Keel.
+* **Pelloria** - cities: Pelloria, Marenza, Calypte, Seabright, Olivane, Tessara, Coralis, Portelle, Brinefold, Gullhaven, Azurine, Shellcove, Wavecrest. Leaders: Admiral Cassia Brine, Lord Teodor Gull, Navarch Iliana, Captain-Regent Marcen, Lady Seraphine Wave, Admiral Doran Keel.
 * **Druvask** - cities: Druvask, Yarvost, Belogor, Snezhan, Kolvara, Ledyana, Volkanna, Zimreth, Pelyna, Krasnet, Burannik, Ilmara, Vetrovka. Leaders: Voivode Rada Frostborn, Grand Prince Yaromir, Mirena the White, Dobran Ironfrost, Zorya Winterhold, Bogdar the Unbending.
 * **Sennagar** - cities: Sennagar, Lotus Reach, Kanthavar, Reedhaven, Ushpala, Mirathi, Nilavet, Silt Gate, Paddyford, Harvaneh, Ombrel, Ketumar, Rainmouth. Leaders: Matriarch Ishvani, Lord Haran of the Floods, Devika Rice-Queen, Prabhan the Steward, Sunaya Lotusborn, Maheel Silt-Keeper.
 * **Iridane** - cities: Iridane, Starfall Ridge, Quellmar, Cloudsteps, Tiralca, Ashpeak, Moonterrace, Halcarra, Vicunya, Skylark Pass, Orrumbe, Solmara, Condor Gate. Leaders: Star-Reader Ayela, High Seer Qorin, Illari Sunward, Tupar the Measurer, Nayra Moonwatch, Kuntur Highspire.
@@ -592,7 +592,7 @@ Worked by caravans standing on the deposit. Effects apply while at least one car
 | 2 | Incense (`incense`) | 20 | healing +20 %; territory radius +5 % | Fragrant resin burned in every temple. |
 | 3 | Salt (`salt`) | 18 | Food gather rate +5 %; attrition taken -10 % | Preserves food for long winters and long campaigns. |
 | 4 | Jade (`jade`) | 25 | wonders cost -10 %; wonders hp +10 % | Green stone of kings, carved into seals and monuments. |
-| 5 | Obsidian (`obsidian`) | 20 | infantry (melee) damage +5 % | Volcanic glass that takes a razor edge. |
+| 5 | Obsidian (`obsidian`) | 20 | infantry-class units damage +5 % | Volcanic glass that takes a razor edge. |
 | 6 | Wild Horses (`wild_horses`) | 15 | cavalry cost -10 % | Free-running herds ready to be broken to the saddle. |
 | 7 | Spices (`spices`) | 30 | market prices +15 % in your favour | Peppers and barks worth their weight in gold. |
 
@@ -633,5 +633,16 @@ Worked by caravans standing on the deposit. Effects apply while at least one car
   cost Fuel; the Digital Era advance costs 600 Fuel.
 * **Population.** 30 base + 150 from the Martial track + 10 Royal Census + up to 15 from governments and 20 from
   wonders, limited to 200. Siege, heavy warships, tanks and bombers take 2 pop; leaders take none.
+* **Modifier stacking.** Percentage modifiers add up before `Mods::compute` clamps cost/time multipliers at x0.1.
+  The content keeps clear of that floor: the deepest research discount (Science I-VII -35 %, Council or Assembly
+  -10 %, Hall of Ten Thousand Scrolls -10 %, Lattice Archive -10 %, Ysmaren -10 %) leaves research at 25 % of base,
+  unit costs never drop below 70 % and attrition resistance tops out at 90 % (only `no_attrition_taken` gives
+  immunity). `crates/sim/tests/data_review.rs` checks this for every nation and government.
+* **Speeds.** Standard units stay inside the DESIGN.md §1 bands (infantry 1.9-2.2, cavalry 3.2-3.8, vehicles 2.8-4,
+  ships 2.6-4.5, aircraft 7-10); uniques may be slower (war elephants) but never faster than their band.
+* **Leaders.** Every leader has exactly one active ability (listed first, so `UseAbility` index 0 triggers it) and one
+  passive aura (Supply or Heal).
 * **Test worlds.** The first nation (Valdren) only has match-start bonuses and a wonder discount, so
-  `World::new_flat` worlds see raw data numbers (checked by `first_nation_is_inert_in_test_worlds`).
+  `World::new_flat` worlds see raw data numbers (checked by `first_nation_is_inert_in_test_worlds`). Its unique
+  unit (Lockwarden) replaces only the Renaissance heavy-infantry tier, so test players' line tiers below the
+  Renaissance equal `defs.line_tiers`.

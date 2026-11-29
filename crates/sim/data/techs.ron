@@ -317,7 +317,7 @@
       cost: (food: 360, gold: 270, knowledge: 270), time: 65, requires: ["pilgrim_roads"],
       effects: [HealRate(pct: 0.5), AttritionResist(pct: 0.1)], desc: "Healing +50 %, attrition taken -10 %."),
     (id: "drill", name: "Drill", building: "barracks", era: 0, cost: (food: 90, timber: 60), time: 25,
-      effects: [UnitStat(units: Armor(Infantry), stat: Hp, pct: 0.1)], desc: "Melee infantry +10 % hp."),
+      effects: [UnitStat(units: Armor(Infantry), stat: Hp, pct: 0.1)], desc: "Light and heavy infantry (and other foot units) +10 % hp."),
     (id: "conscription", name: "Conscription", building: "barracks", era: 3,
       cost: (food: 250, gold: 150, knowledge: 100), time: 49, requires: ["drill"],
       effects: [
