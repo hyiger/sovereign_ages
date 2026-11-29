@@ -64,6 +64,16 @@ pub struct PlayerState {
     pub stats: PlayerStats,
     /// Index into the nation's city name list for the next founded city.
     pub next_city_name: usize,
+    /// Population reserved by units queued for training but not yet spawned
+    /// (production system). The cap check is `pop + reserved_pop + unit.pop <= mods.pop_cap`.
+    #[serde(default)]
+    pub reserved_pop: u32,
+    /// The current government's leader unit (production system).
+    #[serde(default)]
+    pub leader: Option<EntityId>,
+    /// Seconds until a dead leader respawns at the government seat (production system).
+    #[serde(default)]
+    pub leader_respawn: Option<f32>,
 }
 
 impl PlayerState {
@@ -111,6 +121,9 @@ impl PlayerState {
             score: 0.0,
             stats: PlayerStats::default(),
             next_city_name: 0,
+            reserved_pop: 0,
+            leader: None,
+            leader_respawn: None,
         }
     }
 
