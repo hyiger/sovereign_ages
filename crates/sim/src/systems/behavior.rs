@@ -7,27 +7,785 @@
 //! * `update(defs, world)` — per tick order execution, idle auto-behaviour
 //!   (idle workers auto-gather nearby, scouts explore when ordered), defensive
 //!   leash, patrol, follow, garrison entry, capture, trade routes.
+//! * `approach_point(defs, from, radius, building, attempt) -> Vec2` — where a unit
+//!   stands to work at / enter / hit a building.
+//! * `is_adjacent(defs, world, unit, building) -> bool`
+//!
+//! Orders (see `entity::Order`):
+//! * Idle — civilians with a gather rate look for work (`economy::find_gather_building`)
+//!   after `AUTO_GATHER_DELAY` s. Military units react to a target set by combat's
+//!   auto-acquire according to stance: Aggressive chases within sight, Defensive
+//!   chases up to `DEFENSIVE_LEASH` tiles from `home` and then returns, StandGround
+//!   and Passive never move.
+//! * Move — walk to the point (group moves share the slowest speed); with
+//!   `attack_move`, engage combat's target and resume afterwards.
+//! * Attack — chase until `combat::in_attack_range`, then hold; re-path when the
+//!   target moved > `RETARGET_DIST`; done when the target is dead/invalid/unreachable.
+//! * Gather — walk to the building edge, `economy::join_workers`, stay; if the
+//!   building is full, `economy::find_gather_building` picks an alternative.
+//! * Build — walk adjacent, `production::add_build_progress(build_rate × dt)`; when
+//!   complete, gather there if possible (and nothing is queued), else next order.
+//! * Garrison — walk adjacent and enter if capacity allows.
+//! * Patrol — attack-move back and forth. Follow — stay within `FOLLOW_DIST`.
+//! * Capture — walk adjacent and hold (combat performs the capture).
+//! * Trade — shuttle between two buildings, `economy::trade_arrived` at each end.
+//! * WorkRare — walk next to the tile and stay.
+//!
+//! When an order completes the next queued order (or Idle) becomes current.
 
-use crate::defs::Defs;
-use crate::entity::Order;
+use crate::defs::{BuildingStat, Defs, Domain, DepositKind, UnitStat};
+use crate::entity::{Entity, Order, Stance};
 use crate::ids::EntityId;
+use crate::map::Map;
+use crate::systems::movement::{self, MoveState};
+use crate::systems::{combat, economy, production};
 use crate::world::World;
+use glam::{IVec2, Vec2};
+use serde::{Deserialize, Serialize};
+
+/// Seconds an idle civilian waits before looking for work.
+pub const AUTO_GATHER_DELAY: f32 = 3.0;
+/// Defensive units chase at most this far from their post.
+pub const DEFENSIVE_LEASH: f32 = 8.0;
+/// Following units stay within this distance of their target.
+pub const FOLLOW_DIST: f32 = 3.0;
+/// Chasers re-path when the target moved this far from the current path goal.
+pub const RETARGET_DIST: f32 = 2.0;
+/// A unit is adjacent to a building when its centre is within radius + this of the edge.
+const ADJ_MARGIN: f32 = 0.75;
+/// Gap between a unit's edge and the building edge at an approach point.
+const APPROACH_GAP: f32 = 0.2;
+/// A unit has reached a point goal within radius + this.
+const POINT_TOL: f32 = 1.0;
+/// Approach re-tries before an order is abandoned as unreachable.
+const MAX_ATTEMPTS: u8 = 6;
+/// Seconds an unreachable auto-acquired target is ignored.
+const UNREACHABLE_MEMORY: f32 = 10.0;
+
+/// Behaviour-system bookkeeping stored on each unit (`UnitState::bh`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BehaviorState {
+    /// The order the fields below belong to; when `UnitState::order` differs the
+    /// order is (re)started from scratch.
+    pub active: Option<Order>,
+    /// Seconds spent idle (civilians auto-gather).
+    pub idle_time: f32,
+    /// Destinations requested for the current order (approach re-tries).
+    pub attempts: u8,
+    /// Attack-move / patrol: currently engaging combat's target.
+    pub engaging: bool,
+    /// Target the current chase path was requested for.
+    pub chase: Option<EntityId>,
+    /// Auto-acquired target found unreachable, ignored for the remaining seconds.
+    pub ignore: Option<(EntityId, f32)>,
+    /// Point goal of the current order (fishing spot).
+    pub spot: Option<Vec2>,
+    /// Trade: the current leg started at a trade end and pays on arrival.
+    pub leg_ok: bool,
+}
 
 pub fn issue(world: &mut World, unit: EntityId, order: Order, queue: bool) {
-    let Some(e) = world.entities.get_mut(unit) else { return };
-    let Some(u) = e.unit.as_mut() else { return };
+    let Some(e) = world.entities.get(unit) else { return };
+    let Some(u) = e.unit.as_ref() else { return };
     if queue && u.order != Order::Idle {
-        u.queue.push_back(order);
-    } else {
-        u.queue.clear();
-        u.order = order;
-        u.path.clear();
-        u.path_idx = 0;
-        u.path_goal = None;
+        world.entities.get_mut(unit).unwrap().u_mut().queue.push_back(order);
+        return;
+    }
+    if matches!(u.order, Order::Gather { .. }) {
+        economy::leave_workers(world, unit);
+    }
+    let Some(e) = world.entities.get_mut(unit) else { return };
+    e.target = None;
+    let u = e.u_mut();
+    u.queue.clear();
+    u.order = order;
+    u.path.clear();
+    u.path_idx = 0;
+    u.path_goal = None;
+    u.vel = Vec2::ZERO;
+    u.repath_cooldown = 0;
+    u.stuck_ticks = 0;
+    u.mv = MoveState { embark_path: u.mv.embark_path, ..Default::default() };
+    u.bh.active = None;
+}
+
+pub fn update(defs: &Defs, world: &mut World) {
+    let dt = world.dt(defs);
+    for i in 0..world.entities.capacity() {
+        let id = match world.entities.by_index(i) {
+            Some(e) if e.is_unit() && e.on_map() => e.id,
+            _ => continue,
+        };
+        step_unit(defs, world, id, dt);
+    }
+}
+
+fn step_unit(defs: &Defs, world: &mut World, id: EntityId, dt: f32) {
+    let (order, fresh) = {
+        let e = world.entities.get_mut(id).unwrap();
+        let pos = e.pos;
+        let u = e.u_mut();
+        if let Some((_, t)) = &mut u.bh.ignore {
+            *t -= dt;
+            if *t <= 0.0 {
+                u.bh.ignore = None;
+            }
+        }
+        let fresh = u.bh.active.as_ref() != Some(&u.order);
+        if fresh {
+            let ignore = u.bh.ignore.take();
+            u.bh = BehaviorState { active: Some(u.order.clone()), ignore, ..Default::default() };
+            if u.order == Order::Idle && u.stance == Stance::Defensive {
+                u.home = Some(pos);
+            }
+        }
+        (u.order.clone(), fresh)
+    };
+    match order {
+        Order::Idle => idle(defs, world, id, dt),
+        Order::Move { target, attack_move } => do_move(defs, world, id, target, attack_move),
+        Order::Attack { target } => do_attack(defs, world, id, target),
+        Order::Gather { building } => do_gather(defs, world, id, building, fresh),
+        Order::Build { target } => do_build(defs, world, id, target, dt),
+        Order::Garrison { target } => do_garrison(defs, world, id, target),
+        Order::Patrol { a, b, to_b } => do_patrol(defs, world, id, a, b, to_b),
+        Order::Follow { target } => do_follow(world, id, target),
+        Order::Capture { target } => do_capture(defs, world, id, target),
+        Order::Trade { from, to, to_dest } => do_trade(defs, world, id, from, to, to_dest, fresh),
+        Order::WorkRare { tile } => do_work_rare(defs, world, id, tile),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn ent(world: &World, id: EntityId) -> &Entity {
+    world.entities.get(id).expect("behavior: unit vanished")
+}
+
+#[inline]
+fn radius(defs: &Defs, e: &Entity) -> f32 {
+    e.unit_type().map_or(0.3, |ut| defs.unit(ut).radius)
+}
+
+fn face(world: &mut World, id: EntityId, p: Vec2) {
+    if let Some(e) = world.entities.get_mut(id) {
+        let d = p - e.pos;
+        if d.length_squared() > 1e-6 {
+            e.facing = d.y.atan2(d.x);
+        }
+    }
+}
+
+fn clear_target(world: &mut World, id: EntityId) {
+    if let Some(e) = world.entities.get_mut(id) {
         e.target = None;
     }
 }
 
-pub fn update(_defs: &Defs, _world: &mut World) {
-    // TODO(behavior)
+/// Finish the current order and start the next queued one (or Idle).
+fn next_order(world: &mut World, id: EntityId) {
+    let Some(e) = world.entities.get(id) else { return };
+    if matches!(e.u().order, Order::Gather { .. }) {
+        economy::leave_workers(world, id);
+    }
+    movement::stop(world, id);
+    let Some(e) = world.entities.get_mut(id) else { return };
+    e.target = None;
+    let u = e.u_mut();
+    u.order = u.queue.pop_front().unwrap_or_default();
+    u.bh.active = None;
+}
+
+/// Replace the current order, keeping the queue.
+fn switch_order(world: &mut World, id: EntityId, order: Order) {
+    let Some(e) = world.entities.get(id) else { return };
+    if matches!(e.u().order, Order::Gather { .. }) {
+        economy::leave_workers(world, id);
+    }
+    movement::stop(world, id);
+    let Some(e) = world.entities.get_mut(id) else { return };
+    e.target = None;
+    let u = e.u_mut();
+    u.order = order;
+    u.bh.active = None;
+}
+
+/// Mutate the current order in place (patrol/trade direction) without restarting it.
+fn retarget_order(world: &mut World, id: EntityId, order: Order) {
+    let Some(u) = world.entities.get_mut(id).and_then(|e| e.unit.as_mut()) else { return };
+    u.order = order.clone();
+    u.bh.active = Some(order);
+    u.bh.attempts = 0;
+}
+
+/// Where a unit of `radius` coming from `from` should stand next to building `b`:
+/// the closest point of the footprint pushed out by the unit radius plus a small gap.
+/// Re-tries (`attempt >= 2`) walk around the perimeter in sixths.
+pub fn approach_point(defs: &Defs, from: Vec2, radius: f32, b: &Entity, attempt: u8) -> Vec2 {
+    let fp = b.building_type().map_or((1, 1), |bt| defs.building(bt).footprint);
+    let half = Vec2::new(fp.0 as f32, fp.1 as f32) * 0.5;
+    let off = radius + APPROACH_GAP;
+    let project = |rel: Vec2| -> Vec2 {
+        let c = rel.clamp(-half, half);
+        let d = rel - c;
+        if d.length_squared() > 1e-8 {
+            return c + d.normalize() * off;
+        }
+        // inside the footprint: leave through the nearest edge
+        let to_edge = [half.x - rel.x, rel.x + half.x, half.y - rel.y, rel.y + half.y];
+        let mut k = 0;
+        for i in 1..4 {
+            if to_edge[i] < to_edge[k] {
+                k = i;
+            }
+        }
+        match k {
+            0 => Vec2::new(half.x + off, rel.y),
+            1 => Vec2::new(-half.x - off, rel.y),
+            2 => Vec2::new(rel.x, half.y + off),
+            _ => Vec2::new(rel.x, -half.y - off),
+        }
+    };
+    let mut q = project(from - b.pos);
+    if attempt >= 2 {
+        let ext = half + Vec2::splat(off);
+        let per = 4.0 * (ext.x + ext.y);
+        let t = rect_param(ext, q) + (attempt - 1) as f32 * per / 6.0;
+        q = project(rect_point(ext, t));
+    }
+    b.pos + q
+}
+
+/// Perimeter parameter of point `p` (on or near the rectangle of half-extents `ext`).
+fn rect_param(ext: Vec2, p: Vec2) -> f32 {
+    let (w, h) = (2.0 * ext.x, 2.0 * ext.y);
+    let dx = [(p.y + ext.y).abs(), (ext.x - p.x).abs(), (ext.y - p.y).abs(), (p.x + ext.x).abs()];
+    let mut k = 0;
+    for i in 1..4 {
+        if dx[i] < dx[k] {
+            k = i;
+        }
+    }
+    match k {
+        0 => (p.x + ext.x).clamp(0.0, w),
+        1 => w + (p.y + ext.y).clamp(0.0, h),
+        2 => w + h + (ext.x - p.x).clamp(0.0, w),
+        _ => 2.0 * w + h + (ext.y - p.y).clamp(0.0, h),
+    }
+}
+
+/// Point on the rectangle perimeter at parameter `t` (starting at the -x,-y corner, going +x).
+fn rect_point(ext: Vec2, t: f32) -> Vec2 {
+    let (w, h) = (2.0 * ext.x, 2.0 * ext.y);
+    let mut t = t.rem_euclid(2.0 * (w + h));
+    if t < w {
+        return Vec2::new(-ext.x + t, -ext.y);
+    }
+    t -= w;
+    if t < h {
+        return Vec2::new(ext.x, -ext.y + t);
+    }
+    t -= h;
+    if t < w {
+        return Vec2::new(ext.x - t, ext.y);
+    }
+    t -= w;
+    Vec2::new(-ext.x, ext.y - t)
+}
+
+/// Is the unit standing next to the building (close enough to work, enter or build)?
+pub fn is_adjacent(defs: &Defs, world: &World, unit: EntityId, building: EntityId) -> bool {
+    match (world.entities.get(unit), world.entities.get(building)) {
+        (Some(u), Some(b)) => world.edge_distance(defs, u.pos, b) <= radius(defs, u) + ADJ_MARGIN,
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Site {
+    Building(EntityId),
+    Point(Vec2),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Approach {
+    Arrived,
+    Walking,
+    Unreachable,
+}
+
+/// Walk to a site; re-plan when the path ended short, give up when unreachable.
+fn approach(defs: &Defs, world: &mut World, id: EntityId, site: Site) -> Approach {
+    let e = ent(world, id);
+    let r = radius(defs, e);
+    let arrived = match site {
+        Site::Building(b) => match world.entities.get(b) {
+            Some(be) => world.edge_distance(defs, e.pos, be) <= r + ADJ_MARGIN,
+            None => return Approach::Unreachable,
+        },
+        Site::Point(p) => e.pos.distance(p) <= r + POINT_TOL,
+    };
+    let u = e.u();
+    if arrived {
+        if u.bh.attempts != 0 {
+            world.entities.get_mut(id).unwrap().u_mut().bh.attempts = 0;
+        }
+        return Approach::Arrived;
+    }
+    if u.path_goal.is_some() {
+        return Approach::Walking;
+    }
+    if (u.bh.attempts > 0 && u.mv.partial) || u.bh.attempts >= MAX_ATTEMPTS {
+        return Approach::Unreachable;
+    }
+    let attempt = u.bh.attempts;
+    let goal = match site {
+        Site::Building(b) => approach_point(defs, e.pos, r, ent(world, b), attempt),
+        Site::Point(p) => p,
+    };
+    movement::set_destination(world, id, goal);
+    world.entities.get_mut(id).unwrap().u_mut().bh.attempts = attempt + 1;
+    Approach::Walking
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Engage {
+    InRange,
+    Chasing,
+    Lost,
+}
+
+/// Chase `target` until combat says it is in range. Auto-acquired targets are
+/// dropped beyond sight, beyond the leash (home, radius) or when unreachable.
+fn engage(defs: &Defs, world: &mut World, id: EntityId, target: EntityId, auto: bool, leash: Option<(Vec2, f32)>) -> Engage {
+    let e = ent(world, id);
+    let Some(t) = world.entities.get(target).filter(|t| !t.dead && t.on_map() && t.id != id) else {
+        clear_target(world, id);
+        return Engage::Lost;
+    };
+    if combat::in_attack_range(defs, world, e, t) {
+        let tp = t.pos;
+        movement::stop(world, id);
+        face(world, id, tp);
+        return Engage::InRange;
+    }
+    let u = e.u();
+    let r = radius(defs, e);
+    let gap = world.edge_distance(defs, e.pos, t);
+    if auto {
+        let beyond_leash = leash.map_or(false, |(home, max)| e.pos.distance(home) > max);
+        let beyond_sight = gap > world.sight(defs, e) + 1.0;
+        let ignored = matches!(u.bh.ignore, Some((x, _)) if x == target);
+        if beyond_leash || beyond_sight || ignored {
+            clear_target(world, id);
+            return Engage::Lost;
+        }
+    }
+    if u.bh.chase == Some(target) && u.path_goal.is_none() && u.mv.partial {
+        // the last chase path could not get near the target
+        let eu = world.entities.get_mut(id).unwrap();
+        eu.target = None;
+        let bh = &mut eu.u_mut().bh;
+        bh.chase = None;
+        if auto {
+            bh.ignore = Some((target, UNREACHABLE_MEMORY));
+        }
+        return Engage::Lost;
+    }
+    let goal = if t.is_building() { approach_point(defs, e.pos, r, t, 0) } else { t.pos };
+    let touching = gap <= r + 0.5;
+    let need = match u.path_goal {
+        None => !touching,
+        Some(g) => g.distance(goal) > RETARGET_DIST || u.bh.chase != Some(target),
+    };
+    if need {
+        movement::set_destination(world, id, goal);
+        world.entities.get_mut(id).unwrap().u_mut().bh.chase = Some(target);
+    }
+    Engage::Chasing
+}
+
+/// Attack-move / patrol: engage the target combat acquired. True while engaging.
+fn engage_auto(defs: &Defs, world: &mut World, id: EntityId) -> bool {
+    let e = ent(world, id);
+    let Some(t) = e.target else { return false };
+    let passive = e.u().stance == Stance::Passive || e.unit_type().map_or(true, |ut| !defs.unit(ut).class.is_military());
+    if passive {
+        return false;
+    }
+    if engage(defs, world, id, t, true, None) == Engage::Lost {
+        return false;
+    }
+    world.entities.get_mut(id).unwrap().u_mut().bh.engaging = true;
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Orders
+// ---------------------------------------------------------------------------
+
+fn idle(defs: &Defs, world: &mut World, id: EntityId, dt: f32) {
+    let e = ent(world, id);
+    let Some(ut) = e.unit_type() else { return };
+    let ud = defs.unit(ut);
+    let u = e.u();
+    let stance = u.stance;
+    let pos = e.pos;
+    let moving = u.path_goal.is_some();
+
+    if let Some(t) = e.target {
+        if !ud.class.is_military() || matches!(stance, Stance::Passive | Stance::StandGround) {
+            return; // never move on own initiative; combat fires at what is in range
+        }
+        let leash = if stance == Stance::Defensive { Some((u.home.unwrap_or(pos), DEFENSIVE_LEASH)) } else { None };
+        if engage(defs, world, id, t, true, leash) == Engage::Lost {
+            end_chase(world, id, stance);
+        }
+        return;
+    }
+    if u.bh.chase.is_some() {
+        // combat dropped the target (dead / out of reach): the chase is over
+        end_chase(world, id, stance);
+        return;
+    }
+
+    if stance == Stance::Defensive {
+        match u.home {
+            None => world.entities.get_mut(id).unwrap().u_mut().home = Some(pos),
+            Some(_) if !moving => return_home(world, id),
+            _ => {}
+        }
+    }
+
+    if ud.class.is_civilian() && ud.gather_rate > 0.0 && !moving {
+        let u = world.entities.get_mut(id).unwrap().u_mut();
+        u.bh.idle_time += dt;
+        if u.bh.idle_time >= AUTO_GATHER_DELAY {
+            u.bh.idle_time = 0.0;
+            if let Some(b) = economy::find_gather_building(defs, world, id, pos) {
+                switch_order(world, id, Order::Gather { building: b });
+            }
+        }
+    }
+}
+
+/// An idle unit's chase ended: defensive units walk back to their post, others halt.
+fn end_chase(world: &mut World, id: EntityId, stance: Stance) {
+    world.entities.get_mut(id).unwrap().u_mut().bh.chase = None;
+    if stance == Stance::Defensive {
+        return_home(world, id);
+    } else {
+        movement::stop(world, id);
+    }
+}
+
+fn return_home(world: &mut World, id: EntityId) {
+    let e = ent(world, id);
+    let Some(home) = e.u().home else { return };
+    if e.pos.distance(home) > 1.0 {
+        movement::set_destination(world, id, home);
+    }
+}
+
+fn do_move(defs: &Defs, world: &mut World, id: EntityId, target: Vec2, attack_move: bool) {
+    if attack_move && engage_auto(defs, world, id) {
+        return;
+    }
+    let u = ent(world, id).u();
+    if u.bh.attempts == 0 || u.bh.engaging {
+        let resume = u.bh.engaging;
+        let bh = &mut world.entities.get_mut(id).unwrap().u_mut().bh;
+        bh.engaging = false;
+        bh.chase = None;
+        bh.attempts = 1;
+        if resume {
+            movement::set_destination(world, id, target);
+        } else {
+            movement::set_destination_group(world, id, target);
+        }
+        return;
+    }
+    if !movement::is_moving(world, id) {
+        let e = world.entities.get_mut(id).unwrap();
+        let pos = e.pos;
+        let u = e.u_mut();
+        if u.stance == Stance::Defensive {
+            u.home = Some(pos);
+        }
+        next_order(world, id);
+    }
+}
+
+fn do_attack(defs: &Defs, world: &mut World, id: EntityId, target: EntityId) {
+    let valid = target != id && world.entities.get(target).map_or(false, |t| !t.dead && t.on_map());
+    if !valid {
+        next_order(world, id);
+        return;
+    }
+    world.entities.get_mut(id).unwrap().target = Some(target);
+    if engage(defs, world, id, target, false, None) == Engage::Lost {
+        next_order(world, id);
+    }
+}
+
+/// Fishing boats work the fish shoal nearest their dock (within its work radius).
+fn fish_spot(defs: &Defs, world: &World, building: &Entity) -> Option<Vec2> {
+    let bt = building.building_type()?;
+    let bd = defs.building(bt);
+    let gs = bd.gather.as_ref()?;
+    if gs.needs != Some(DepositKind::Fish) {
+        return None;
+    }
+    let reach = gs.work_radius + bd.footprint.0.max(bd.footprint.1) as f32 * 0.5;
+    let c = Map::tile_of(building.pos);
+    let r = reach.ceil() as i32;
+    let mut best: Option<(f32, IVec2)> = None;
+    for y in (c.y - r)..=(c.y + r) {
+        for x in (c.x - r)..=(c.x + r) {
+            if !world.map.in_bounds(x, y) || world.map.tile(x, y).deposit != Some(DepositKind::Fish) || !world.map.water_navigable(x, y) {
+                continue;
+            }
+            let t = IVec2::new(x, y);
+            let d = world.edge_distance(defs, Map::center(t), building);
+            if d <= gs.work_radius && best.map_or(true, |(bd, _)| d < bd) {
+                best = Some((d, t));
+            }
+        }
+    }
+    best.map(|(_, t)| Map::center(t))
+}
+
+fn do_gather(defs: &Defs, world: &mut World, id: EntityId, building: EntityId, fresh: bool) {
+    let Some(b) = world.entities.get(building).filter(|b| !b.dead && b.is_building()) else {
+        next_order(world, id);
+        return;
+    };
+    if b.b().workers.contains(&id) {
+        return; // working
+    }
+    if fresh {
+        let water = ent(world, id).unit_type().map_or(false, |ut| defs.unit(ut).domain == Domain::Water);
+        if water {
+            let spot = fish_spot(defs, world, b);
+            world.entities.get_mut(id).unwrap().u_mut().bh.spot = spot;
+        }
+    }
+    let site = match ent(world, id).u().bh.spot {
+        Some(p) => Site::Point(p),
+        None => Site::Building(building),
+    };
+    match approach(defs, world, id, site) {
+        Approach::Arrived => {
+            movement::stop(world, id);
+            if economy::join_workers(defs, world, id, building) {
+                if let Some(bp) = world.entities.get(building).map(|b| b.pos) {
+                    face(world, id, bp);
+                }
+                return;
+            }
+            let Some(pos) = world.entities.get(id).map(|e| e.pos) else { return };
+            match economy::find_gather_building(defs, world, id, pos) {
+                Some(alt) if alt != building => switch_order(world, id, Order::Gather { building: alt }),
+                _ => next_order(world, id),
+            }
+        }
+        Approach::Walking => {}
+        Approach::Unreachable => next_order(world, id),
+    }
+}
+
+fn build_complete(defs: &Defs, world: &World, b: &Entity) -> bool {
+    b.is_constructed() && b.hp >= world.max_hp(defs, b) - 0.01
+}
+
+/// Construction finished: work there if it is a gather building with room and
+/// nothing else is queued, otherwise continue with the queue.
+fn finish_build(defs: &Defs, world: &mut World, id: EntityId, target: EntityId) {
+    let Some(e) = world.entities.get(id) else { return };
+    let queued = !e.u().queue.is_empty();
+    let gatherer = e.unit_type().map_or(false, |ut| defs.unit(ut).gather_rate > 0.0);
+    let room = world.entities.get(target).map_or(false, |b| {
+        b.building_type().and_then(|bt| defs.building(bt).gather.as_ref()).map_or(false, |g| (b.b().workers.len()) < g.max_workers as usize)
+    });
+    if !queued && gatherer && room && economy::can_work_at(defs, world, id, target) {
+        switch_order(world, id, Order::Gather { building: target });
+    } else {
+        next_order(world, id);
+    }
+}
+
+fn do_build(defs: &Defs, world: &mut World, id: EntityId, target: EntityId, dt: f32) {
+    let owner = ent(world, id).owner;
+    let Some(b) = world.entities.get(target).filter(|b| !b.dead && b.is_building() && world.is_friendly(owner, b.owner)) else {
+        next_order(world, id);
+        return;
+    };
+    if build_complete(defs, world, b) {
+        finish_build(defs, world, id, target);
+        return;
+    }
+    match approach(defs, world, id, Site::Building(target)) {
+        Approach::Arrived => {
+            movement::stop(world, id);
+            let bp = ent(world, target).pos;
+            face(world, id, bp);
+            let rate = world.unit_stat(defs, ent(world, id), UnitStat::BuildRate);
+            if rate <= 0.0 {
+                next_order(world, id);
+                return;
+            }
+            if production::add_build_progress(defs, world, target, rate * dt) {
+                finish_build(defs, world, id, target);
+            }
+        }
+        Approach::Walking => {}
+        Approach::Unreachable => next_order(world, id),
+    }
+}
+
+fn garrison_room(defs: &Defs, world: &World, b: &Entity) -> bool {
+    let Some(bt) = b.building_type() else { return false };
+    let cap = world.building_type_stat(defs, b.owner, bt, BuildingStat::Garrison).floor().max(0.0) as usize;
+    b.b().garrison.len() < cap
+}
+
+fn do_garrison(defs: &Defs, world: &mut World, id: EntityId, target: EntityId) {
+    let owner = ent(world, id).owner;
+    let ok = world
+        .entities
+        .get(target)
+        .map_or(false, |b| !b.dead && b.is_building() && b.is_constructed() && world.is_friendly(owner, b.owner) && garrison_room(defs, world, b));
+    if !ok {
+        next_order(world, id);
+        return;
+    }
+    match approach(defs, world, id, Site::Building(target)) {
+        Approach::Arrived => enter(world, id, target),
+        Approach::Walking => {}
+        Approach::Unreachable => next_order(world, id),
+    }
+}
+
+/// Put a unit inside a building's garrison (off the map).
+fn enter(world: &mut World, id: EntityId, building: EntityId) {
+    movement::stop(world, id);
+    let bpos = ent(world, building).pos;
+    let e = world.entities.get_mut(id).unwrap();
+    e.pos = bpos;
+    e.target = None;
+    let u = e.u_mut();
+    u.garrisoned_in = Some(building);
+    u.embarked = false;
+    u.order = Order::Idle;
+    u.queue.clear();
+    u.bh = BehaviorState { active: Some(Order::Idle), ..Default::default() };
+    world.entities.get_mut(building).unwrap().b_mut().garrison.push(id);
+}
+
+fn do_patrol(defs: &Defs, world: &mut World, id: EntityId, a: Vec2, b: Vec2, to_b: bool) {
+    if engage_auto(defs, world, id) {
+        return;
+    }
+    let u = ent(world, id).u();
+    let dest = if to_b { b } else { a };
+    if u.bh.attempts == 0 || u.bh.engaging {
+        let bh = &mut world.entities.get_mut(id).unwrap().u_mut().bh;
+        bh.engaging = false;
+        bh.chase = None;
+        bh.attempts = 1;
+        movement::set_destination(world, id, dest);
+        return;
+    }
+    if !movement::is_moving(world, id) {
+        retarget_order(world, id, Order::Patrol { a, b, to_b: !to_b });
+        world.entities.get_mut(id).unwrap().u_mut().bh.attempts = 1;
+        movement::set_destination(world, id, if to_b { a } else { b });
+    }
+}
+
+fn do_follow(world: &mut World, id: EntityId, target: EntityId) {
+    let Some(t) = world.entities.get(target).filter(|t| !t.dead && target != id) else {
+        next_order(world, id);
+        return;
+    };
+    if !t.on_map() {
+        movement::stop(world, id); // target went inside a building: wait
+        return;
+    }
+    let tp = t.pos;
+    let e = ent(world, id);
+    let dist = e.pos.distance(tp);
+    let u = e.u();
+    if dist > FOLLOW_DIST {
+        if u.path_goal.map_or(true, |g| g.distance(tp) > 1.5) {
+            movement::set_destination(world, id, tp);
+        }
+    } else if dist <= FOLLOW_DIST - 1.0 && u.path_goal.is_some() {
+        movement::stop(world, id);
+    }
+}
+
+fn do_capture(defs: &Defs, world: &mut World, id: EntityId, target: EntityId) {
+    let owner = ent(world, id).owner;
+    let ok = world.entities.get(target).map_or(false, |b| !b.dead && b.is_building() && !world.is_friendly(owner, b.owner));
+    if !ok {
+        next_order(world, id); // invalid, or captured
+        return;
+    }
+    match approach(defs, world, id, Site::Building(target)) {
+        Approach::Arrived => {
+            movement::stop(world, id);
+            let bp = ent(world, target).pos;
+            face(world, id, bp);
+        }
+        Approach::Walking => {}
+        Approach::Unreachable => next_order(world, id),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn do_trade(defs: &Defs, world: &mut World, id: EntityId, from: EntityId, to: EntityId, to_dest: bool, fresh: bool) {
+    let owner = ent(world, id).owner;
+    let ok = |b: EntityId| world.entities.get(b).map_or(false, |b| !b.dead && b.is_building() && world.is_friendly(owner, b.owner));
+    if from == to || !ok(from) || !ok(to) {
+        next_order(world, id);
+        return;
+    }
+    let (origin, dest) = if to_dest { (from, to) } else { (to, from) };
+    if fresh {
+        // the first leg only pays when it starts at the origin
+        let e = ent(world, id);
+        let near = world.edge_distance(defs, e.pos, ent(world, origin)) <= radius(defs, e) + ADJ_MARGIN + 2.0;
+        world.entities.get_mut(id).unwrap().u_mut().bh.leg_ok = near;
+    }
+    match approach(defs, world, id, Site::Building(dest)) {
+        Approach::Arrived => {
+            movement::stop(world, id);
+            if ent(world, id).u().bh.leg_ok {
+                economy::trade_arrived(defs, world, id, origin, dest);
+            }
+            retarget_order(world, id, Order::Trade { from, to, to_dest: !to_dest });
+            if let Some(u) = world.entities.get_mut(id).and_then(|e| e.unit.as_mut()) {
+                u.bh.leg_ok = true;
+            }
+        }
+        Approach::Walking => {}
+        Approach::Unreachable => next_order(world, id),
+    }
+}
+
+fn do_work_rare(defs: &Defs, world: &mut World, id: EntityId, tile: IVec2) {
+    if !world.map.in_bounds(tile.x, tile.y) {
+        next_order(world, id);
+        return;
+    }
+    match approach(defs, world, id, Site::Point(Map::center(tile))) {
+        Approach::Arrived => movement::stop(world, id),
+        Approach::Walking => {}
+        Approach::Unreachable => next_order(world, id),
+    }
 }

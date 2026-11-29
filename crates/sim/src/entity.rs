@@ -73,6 +73,12 @@ pub struct UnitState {
     pub path_goal: Option<Vec2>,
     /// Ticks to wait before re-requesting a path after failure.
     pub repath_cooldown: u16,
+    /// Movement-system bookkeeping (pending path request, group speed, partial paths).
+    #[serde(default)]
+    pub mv: crate::systems::movement::MoveState,
+    /// Behaviour-system bookkeeping (order phase, idle timer, approach attempts).
+    #[serde(default)]
+    pub bh: crate::systems::behavior::BehaviorState,
     pub vel: Vec2,
     /// Position where the unit was ordered to hold (defensive stance leash).
     pub home: Option<Vec2>,
