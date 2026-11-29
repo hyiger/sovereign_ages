@@ -2,7 +2,7 @@
 //!
 //! Usage:
 //!   sovereign-ages                      play (windowed)
-//!   sovereign-ages --screenshot out.png [--ticks N] [--size 1600x900] [--seed S] [--spectate]
+//!   sovereign-ages --screenshot out.png [--ticks N] [--size 1600x900] [--seed S] [--spectate] [--scene game|campaign|campaign-battle]
 //!                                       render one frame offscreen and exit
 
 mod app;
@@ -67,8 +67,53 @@ fn main() {
 
     if let Some(path) = args.screenshot {
         let mut h = headless::Headless::new(args.size.0, args.size.1);
+        // Grand Campaign scenes (`--ticks N` = campaign turns auto-played first):
+        //   campaign          strategic map (also checks the save/load round trip)
+        //   campaign-battle   battle dialog for an attack
+        //   campaign-report   result dialog after winning that battle in real time
+        //   campaign-fight    the real-time battle generated for that attack
+        let mut game_ticks = args.ticks;
+        if args.scene.starts_with("campaign") {
+            use ui::campaign::{CampaignAction, CampaignScreen};
+            let defs = client.defs.clone();
+            let mut screen = CampaignScreen::new(&defs, args.seed);
+            screen.demo(&defs, args.ticks as u32, args.scene != "campaign");
+            game_ticks = 1;
+            match args.scene.as_str() {
+                "campaign" => {
+                    let save = screen.save_string().expect("save campaign");
+                    let reloaded = CampaignScreen::load(&defs, &save).expect("load campaign");
+                    assert_eq!(reloaded.save_string().as_deref(), Some(save.as_str()), "campaign save/load round trip");
+                }
+                "campaign-report" | "campaign-fight" => {
+                    if let Some(CampaignAction::StartBattle { mut setup, viewer }) = screen.start_pending_battle(&defs) {
+                        if args.scene == "campaign-fight" {
+                            setup.reveal_map = args.reveal;
+                            client.start_match(setup, viewer);
+                            if let Some(s) = client.session.as_mut() {
+                                sovereign_sim::campaign::apply_battle_scenario(&defs, &mut s.game.world);
+                            }
+                        } else {
+                            // campaign battles put each slot on its own team
+                            screen.battle_finished(Some(viewer), viewer);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if client.session.is_none() {
+                for _ in 0..12 {
+                    h.frame_ui(|ctx| {
+                        let _ = screen.show(ctx, &defs);
+                    });
+                }
+                h.save_png(&path).expect("write screenshot");
+                eprintln!("[headless] wrote {path}");
+                return;
+            }
+        }
         if let Some(s) = client.session.as_mut() {
-            s.game.run_ticks(args.ticks);
+            s.game.run_ticks(game_ticks);
         }
         for _ in 0..3 {
             h.frame(&mut client);
