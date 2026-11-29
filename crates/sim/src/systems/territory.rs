@@ -24,7 +24,8 @@
 //! tile owned by an enemy accumulate `UnitState::hostile_time`; once it exceeds
 //! `rules.attrition_grace` they lose
 //! `attrition_frac_per_sec × max_hp × owner.attrition × (1 − victim.attrition_resist)`
-//! hp per second, unless a friendly `Ability::Supply` unit is within its radius,
+//! hp per second (only while that owner is still alive), unless a friendly
+//! (own or allied) `Ability::Supply` unit is within its radius,
 //! the victim's owner has Special `no_attrition_taken`, or `setup.attrition` is
 //! off. Attrition never takes a unit below 10 % of max hp unless the territory
 //! owner has Special `lethal_attrition` (then it can kill; killer = that owner).
@@ -387,7 +388,10 @@ fn attrition(defs: &Defs, world: &mut World) {
             && us.garrisoned_in.is_none()
             && !us.embarked;
         let towner = if eligible { owner_at_pos(world, e.pos) } else { NEUTRAL };
-        let hostile = towner != NEUTRAL && (towner as usize) < np && world.is_enemy(e.owner, towner);
+        // An eliminated owner's borders linger until the next rebuild check; they
+        // no longer exact attrition.
+        let hostile =
+            towner != NEUTRAL && (towner as usize) < np && world.players[towner as usize].alive && world.is_enemy(e.owner, towner);
         if !hostile {
             if us.hostile_time != 0.0 {
                 actions.push(AttritionAction { slot, hostile_time: 0.0, hit: None });

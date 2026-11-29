@@ -71,6 +71,10 @@ pub struct PlayerState {
     /// Seconds without a constructed city (victory system; eliminated at 60 s).
     #[serde(default)]
     pub no_city_time: f32,
+    /// Capital as last confirmed by the victory system. Lets capital loss be
+    /// detected even if the capture code clears `capital` itself.
+    #[serde(default)]
+    pub last_capital: Option<EntityId>,
 }
 
 impl PlayerState {
@@ -120,6 +124,7 @@ impl PlayerState {
             next_city_name: 0,
             city_order: Vec::new(),
             no_city_time: 0.0,
+            last_capital: None,
         }
     }
 

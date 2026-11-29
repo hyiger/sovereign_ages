@@ -8,14 +8,26 @@
 //!   time-limit victories; sets `world.outcome` and pushes `MatchOver`.
 //! * `score(defs, world, player) -> f32`
 //! * `team_score(defs, world, team) -> f32`, `team_territory(world, team) -> f32`,
-//!   `team_wonder_points(world, team) -> u32` (HUD / AI helpers).
+//!   `team_wonder_points(world, team) -> u32`,
+//!   `territory_countdown(defs, world, team) -> Option<f32>` (HUD / AI helpers).
 //! * `REASON_*` — values of `Outcome::reason`.
 //!
 //! Elimination: a living player with no constructed city and no Worker-class
 //! unit is eliminated at once; a player without a constructed city for
 //! `NO_CITY_GRACE` seconds is eliminated even with workers; with
 //! `VictorySettings::capital_loss`, losing the capital (captured or destroyed)
-//! eliminates its owner. Eliminated players' remaining entities die.
+//! eliminates its owner. Eliminated players' remaining entities die and their
+//! borders are removed immediately (territory rebuild).
+//!
+//! Capital loss is detected from `PlayerState::last_capital` (the capital this
+//! system confirmed on the previous tick), so it works whether or not the
+//! capture code also clears `PlayerState::capital`.
+//!
+//! When a team starts (or stops) holding the territory share, every player gets
+//! a `GameEvent::Notice` announcing the countdown.
+//!
+//! The last team standing always wins (elimination is what ends a match by
+//! conquest; `VictorySettings::conquest` does not disable it).
 //!
 //! The match ends when at most one team is alive (conquest; draw if none), or —
 //! only after `MIN_MATCH_SECS` — when a team holds `territory_frac` of the land
@@ -28,6 +40,7 @@ use crate::entity::EntityKind;
 use crate::events::GameEvent;
 use crate::ids::*;
 use crate::setup::Controller;
+use crate::systems::territory;
 use crate::world::{Outcome, World};
 
 pub const REASON_CONQUEST: &str = "conquest";
@@ -61,9 +74,29 @@ pub fn team_score(defs: &Defs, world: &World, team: u8) -> f32 {
     (0..world.players.len()).filter(|&i| world.players[i].team == team).map(|i| score(defs, world, i as PlayerId)).sum()
 }
 
-/// Fraction of the land owned by a team.
+/// Fraction of the land owned by a team's living members.
 pub fn team_territory(world: &World, team: u8) -> f32 {
-    world.players.iter().filter(|p| p.team == team).map(|p| p.territory_frac).sum()
+    world.players.iter().filter(|p| p.team == team && p.alive).map(|p| p.territory_frac).sum()
+}
+
+/// Seconds left before `team` wins by territory, if it currently holds the
+/// required share (None when not holding or territory victory is off).
+pub fn territory_countdown(_defs: &Defs, world: &World, team: u8) -> Option<f32> {
+    let vs = &world.setup.victory;
+    vs.territory_frac.filter(|f| *f > 0.0)?;
+    let hold = world.players.iter().filter(|p| p.team == team && p.alive).map(|p| p.territory_hold).fold(0.0f32, f32::max);
+    (hold > 0.0).then(|| (vs.territory_hold - hold).max(0.0))
+}
+
+/// Index of the 30 s score-sample window containing `t`.
+fn sample_bucket(t: f32) -> i64 {
+    (t / SCORE_SAMPLE_SECS).floor() as i64
+}
+
+/// "P1" / "P1 & P3": display label for a team's members.
+fn team_label(world: &World, team: u8) -> String {
+    let names: Vec<&str> = world.players.iter().filter(|p| p.team == team).map(|p| p.name.as_str()).collect();
+    names.join(" & ")
 }
 
 /// Standing wonder points of a team.
@@ -135,28 +168,31 @@ pub fn update(defs: &Defs, world: &mut World) {
         if !alive {
             continue;
         }
+        let owns = |id: EntityId| c.cities.iter().any(|(cid, _)| *cid == id);
         // acquisition order: drop lost cities, append new ones (slot order)
-        p.city_order.retain(|id| c.cities.iter().any(|(cid, _)| cid == id));
+        p.city_order.retain(|id| owns(*id));
         for &(id, _) in &c.cities {
             if !p.city_order.contains(&id) {
                 p.city_order.push(id);
             }
         }
+        // capital captured or destroyed since last tick (robust to `capital`
+        // having been cleared or reassigned by another system meanwhile)
+        let capital_lost = p.last_capital.is_some_and(|id| !owns(id)) || p.capital.is_some_and(|id| !owns(id));
+        if capital_lost && capital_loss {
+            eliminate.push(pi as PlayerId);
+        }
         // capital validity
-        let cur = p.capital;
-        let cur_entry = cur.and_then(|id| c.cities.iter().find(|(cid, _)| *cid == id).copied());
+        let cur_entry = p.capital.and_then(|id| c.cities.iter().find(|(cid, _)| *cid == id).copied());
         let valid = match cur_entry {
             Some((_, built)) => built || c.constructed_cities == 0,
             None => false,
         };
         if !valid {
-            if cur.is_some() && cur_entry.is_none() && capital_loss {
-                // capital captured or destroyed
-                eliminate.push(pi as PlayerId);
-            }
             let built = |id: &EntityId| c.cities.iter().any(|(cid, b)| cid == id && *b);
             p.capital = p.city_order.iter().copied().find(|id| built(id)).or_else(|| p.city_order.first().copied());
         }
+        p.last_capital = p.capital;
         // no-city timer
         if c.constructed_cities == 0 {
             p.no_city_time += dt;
@@ -188,9 +224,13 @@ pub fn update(defs: &Defs, world: &mut World) {
         }
     }
 
-    eliminate.sort_unstable();
-    for p in eliminate {
-        eliminate_player(world, p);
+    if !eliminate.is_empty() {
+        eliminate.sort_unstable();
+        for p in eliminate {
+            eliminate_player(world, p);
+        }
+        // Their buildings are now dead: drop their borders (and territory_frac) at once.
+        territory::rebuild(defs, world);
     }
 
     // ---- score -------------------------------------------------------------
@@ -198,8 +238,8 @@ pub fn update(defs: &Defs, world: &mut World) {
         let s = score(defs, world, pi as PlayerId);
         let p = &mut world.players[pi];
         p.score = s;
-        let sample = (time / SCORE_SAMPLE_SECS).floor().max(0.0) as usize;
-        if p.stats.score_history.len() <= sample {
+        // at most one sample per 30 s window (also when the match starts late)
+        if p.stats.score_history.last().is_none_or(|&(t, _)| sample_bucket(time) > sample_bucket(t)) {
             p.stats.score_history.push((time, s));
         }
     }
@@ -238,6 +278,9 @@ pub fn update(defs: &Defs, world: &mut World) {
             }
             if alive && share >= frac && hold >= vs.territory_hold && territory_winner.is_none() {
                 territory_winner = Some(team);
+            }
+            if alive && (prev > 0.0) != (hold > 0.0) {
+                territory_notice(world, team, share, hold > 0.0, vs.territory_hold);
             }
         }
     } else {
@@ -278,6 +321,31 @@ pub fn update(defs: &Defs, world: &mut World) {
             let winner = if tie { None } else { best.map(|(_, t)| t) };
             finish(defs, world, winner, REASON_TIME_LIMIT);
         }
+    }
+}
+
+/// Announce that `team` started (`holding`) or stopped holding the territory share.
+fn territory_notice(world: &mut World, team: u8, share: f32, holding: bool, hold_secs: f32) {
+    let label = team_label(world, team);
+    let pct = (share * 100.0).round();
+    let members = world.players.iter().filter(|p| p.team == team).count();
+    let ours = if members > 1 { "Your team controls" } else { "Your nation controls" };
+    let texts: Vec<(PlayerId, String)> = world
+        .players
+        .iter()
+        .filter(|p| !matches!(p.controller, Controller::None))
+        .map(|p| {
+            let text = match (holding, p.team == team) {
+                (true, true) => format!("{ours} {pct:.0}% of the land: hold it for {hold_secs:.0} s to win"),
+                (true, false) => format!("{label} controls {pct:.0}% of the land: territory victory in {hold_secs:.0} s"),
+                (false, true) => "Territory victory countdown stopped: we no longer hold enough land".to_string(),
+                (false, false) => format!("{label} no longer holds enough land: territory countdown stopped"),
+            };
+            (p.id, text)
+        })
+        .collect();
+    for (p, text) in texts {
+        world.notice(p, text);
     }
 }
 
