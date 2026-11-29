@@ -387,7 +387,10 @@ fn approach_uses_an_open_side_of_an_enclosed_building() {
     let u = w.spawn_unit(&d, 0, line_unit(&d, "worker"), Vec2::new(10.5, 31.5));
     commands::apply(&d, &mut w, 0, &Command::Repair { units: vec![u], target, queue: false }).unwrap();
     ticks(&d, &mut w, 1200);
-    assert_eq!(order(&w, u), Order::Build { target }, "gave up on a reachable foundation");
+    // Once the foundation is finished the builder starts working the farm (DESIGN §2),
+    // so either order proves it did not give up on the reachable site.
+    let o = order(&w, u);
+    assert!(o == Order::Build { target } || o == Order::Gather { building: target }, "gave up on a reachable foundation: {o:?}");
     assert!(edge(&d, &w, u, target) < 1.2, "builder at the farm: {} (edge {})", pos(&w, u), edge(&d, &w, u, target));
     assert!(pos(&w, u).x > 33.0, "reached the open east side: {}", pos(&w, u));
 }
@@ -431,8 +434,9 @@ fn ships_approach_buildings_from_the_water() {
         let p = pos(&w, ship);
         assert!(w.map.tile(p.x as i32, p.y as i32).terrain.is_water(), "ship on land at {p}");
     }
-    let r = d.unit(line_unit(&d, "light_ship")).radius;
-    assert!(edge(&d, &w, ship, b) <= r + 0.75, "ship as close as the water allows: edge {}", edge(&d, &w, ship, b));
+    // One land tile separates the footprint from the water, so the closest a ship's
+    // centre can get is the middle of the first water column (~1.5 tiles).
+    assert!(edge(&d, &w, ship, b) <= 1.75, "ship as close as the water allows: edge {}", edge(&d, &w, ship, b));
 }
 
 // ---------------------------------------------------------------------------
