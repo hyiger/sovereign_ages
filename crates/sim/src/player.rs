@@ -75,6 +75,9 @@ pub struct PlayerState {
     /// Seconds until a dead leader respawns at the government seat (production system).
     #[serde(default)]
     pub leader_respawn: Option<f32>,
+    /// Game time of the last `GameEvent::UnderAttack` sent to this player (combat throttle).
+    #[serde(default)]
+    pub last_under_attack: Option<f32>,
 }
 
 impl PlayerState {
@@ -125,6 +128,7 @@ impl PlayerState {
             reserved_pop: 0,
             leader: None,
             leader_respawn: None,
+            last_under_attack: None,
         }
     }
 
