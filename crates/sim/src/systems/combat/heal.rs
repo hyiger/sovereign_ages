@@ -82,7 +82,9 @@ fn heal_rate(defs: &Defs, w: &World, ctx: &Ctx, aura: &[(usize, f32)], i: usize,
     }
     let mut rate = 0.0f32;
     if u.garrisoned_in.is_some() {
-        rate += GARRISON_HEAL_FRAC * max;
+        // `rules.idle_heal_frac` covers "garrisoned or idle in own territory": a
+        // garrison is never slower than idling outside.
+        rate += GARRISON_HEAL_FRAC.max(defs.rules.idle_heal_frac) * max;
     } else {
         if let Ok(k) = aura.binary_search_by_key(&i, |a| a.0) {
             rate += aura[k].1;

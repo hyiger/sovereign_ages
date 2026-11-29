@@ -6,17 +6,21 @@
 //! * `update(defs, world)` — per tick: auto-acquire targets for idle/attack-move
 //!   units and armed buildings, perform attacks for units whose `Entity::target`
 //!   is in range, advance projectiles, apply damage, heal, tick buffs.
-//! * `in_attack_range(defs, world, attacker, target) -> bool`
+//! * `in_attack_range(defs, world, attacker, target) -> bool` — `min_range ≤ attack_distance ≤ range`,
+//!   measured edge to edge (attacker body to target body/footprint).
 //! * `can_attack(defs, world, attacker, target) -> bool` (target type allowed, enemy, visible)
 //! * `damage_against(defs, world, attacker, target) -> f32`
 //! * `use_ability(defs, world, unit, ability_index, target)`
 //!
 //! Additional helpers:
 //! * `apply_damage(defs, world, victim, dmg, attacker, killer, fx) -> bool` — the single
-//!   damage entry point (city hp floor, kill, loot, UnderAttack throttle, combat timers).
+//!   damage entry point (hp floor of constructed cities — foundations can be razed —,
+//!   kill, loot from the victim's modified cost, UnderAttack throttle, combat timers).
+//!   Capture progress also sends the throttled UnderAttack to the building's owner.
 //! * `can_capture(defs, world, capturer_owner, building) -> bool`, `CAPTURE_REACH`
 //!   (edge distance at which a capturer works), `transfer_building(defs, world, b, new_owner)`.
-//! * `attack_fx(defs, world, attacker) -> AttackFx`, `attack_distance`, `attack_range`.
+//! * `attack_fx(defs, world, attacker) -> AttackFx`, `attack_distance` (edge to edge:
+//!   attacker body to target edge), `attack_range`.
 //!
 //! Tick order inside `update`: timers (cooldowns, buffs, ability cooldowns,
 //! `since_combat`, `BuildingState::disabled` countdown) → capture → target
@@ -193,15 +197,13 @@ fn attack_cooldown(defs: &Defs, world: &World, e: &Entity) -> f32 {
     .max(0.05)
 }
 
-/// Distance used for range checks: from the attacker's centre (buildings: from
-/// their footprint edge) to the target's edge.
+/// Distance used for range checks: edge to edge, i.e. from the attacker's body
+/// (units: its collision radius; buildings: half the larger footprint side) to the
+/// target's edge (`World::edge_distance`). Measuring from the attacker's edge keeps
+/// melee reachable for large units whose radius exceeds their attack range — they
+/// can never get their centre closer than their own radius to the target.
 pub fn attack_distance(defs: &Defs, world: &World, attacker: &Entity, target: &Entity) -> f32 {
-    let d = world.edge_distance(defs, attacker.pos, target);
-    if attacker.is_building() {
-        (d - world.radius(defs, attacker)).max(0.0)
-    } else {
-        d
-    }
+    (world.edge_distance(defs, attacker.pos, target) - world.radius(defs, attacker)).max(0.0)
 }
 
 /// Effective movement domain of a unit for targeting (embarked land units count as on water).

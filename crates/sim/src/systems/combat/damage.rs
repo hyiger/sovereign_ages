@@ -4,11 +4,13 @@ use super::*;
 use crate::events::GameEvent;
 use crate::res::Res;
 
-/// Apply `dmg` to `victim`. City Centers never drop below 1 hp from damage.
-/// At hp ≤ 0 the victim is killed (credited to `killer`), loot is paid and the
-/// attacker's kill count increases. Resets `since_combat` for victim and attacker
-/// and sends a throttled `UnderAttack` notice to the victim's owner.
-/// Returns true if the victim died.
+/// Apply `dmg` to `victim`. Constructed City Centers never drop below 1 hp from
+/// damage (they must be captured); city *foundations* are destroyed like any other
+/// unfinished building, otherwise an enemy foundation could be neither destroyed
+/// nor captured. At hp ≤ 0 the victim is killed (credited to `killer`), loot is paid
+/// and the attacker's kill count increases. Resets `since_combat` for victim and
+/// attacker and sends a throttled `UnderAttack` notice to the victim's owner.
+/// Non-positive or non-finite `dmg` is ignored. Returns true if the victim died.
 pub fn apply_damage(
     defs: &Defs,
     world: &mut World,
@@ -19,10 +21,10 @@ pub fn apply_damage(
     fx: AttackFx,
 ) -> bool {
     let Some(v) = world.entities.get_mut(victim) else { return false };
-    if v.dead || dmg <= 0.0 {
+    if v.dead || !(dmg > 0.0 && dmg.is_finite()) {
         return false;
     }
-    let is_city = matches!(v.kind, EntityKind::Building(b) if defs.building(b).is_city);
+    let is_city = v.is_constructed() && matches!(v.kind, EntityKind::Building(b) if defs.building(b).is_city);
     v.hp -= dmg;
     if is_city && v.hp < 1.0 {
         v.hp = 1.0;
@@ -42,7 +44,7 @@ pub fn apply_damage(
         world.kill(victim, killer);
         if let Some(k) = killer {
             if k != NEUTRAL && k != owner && (k as usize) < world.players.len() {
-                credit_loot(defs, world, k, kind);
+                credit_loot(defs, world, k, owner, kind);
             }
         }
         if let Some(u) = attacker.and_then(|a| world.entities.get_mut(a)).and_then(|ae| ae.unit.as_mut()) {
@@ -53,7 +55,7 @@ pub fn apply_damage(
 }
 
 /// Send `UnderAttack` to `player` unless one was sent less than `UNDER_ATTACK_INTERVAL` ago.
-fn notify_under_attack(world: &mut World, player: PlayerId, pos: Vec2) {
+pub(super) fn notify_under_attack(world: &mut World, player: PlayerId, pos: Vec2) {
     if player == NEUTRAL || player as usize >= world.players.len() {
         return;
     }
@@ -65,11 +67,16 @@ fn notify_under_attack(world: &mut World, player: PlayerId, pos: Vec2) {
     }
 }
 
-/// Loot for killing an entity of `kind`: `mods.loot` × victim cost (same resources),
-/// plus `loot_on_kill` (units only): 25 % of the victim's total cost as Gold.
-fn credit_loot(defs: &Defs, world: &mut World, killer: PlayerId, kind: EntityKind) {
+/// Loot for killing an entity of `kind` owned by `victim_owner`: `mods.loot` × victim
+/// cost (same resources), plus `loot_on_kill` (units only): 25 % of the victim's total
+/// cost as Gold. The cost is what the victim's owner pays (`World::unit_cost` /
+/// `World::building_cost`, modifiers applied); neutral victims use the base cost.
+fn credit_loot(defs: &Defs, world: &mut World, killer: PlayerId, victim_owner: PlayerId, kind: EntityKind) {
+    let owned = victim_owner != NEUTRAL && (victim_owner as usize) < world.players.len();
     let (cost, is_unit) = match kind {
+        EntityKind::Unit(u) if owned => (world.unit_cost(defs, victim_owner, u), true),
         EntityKind::Unit(u) => (defs.unit(u).cost, true),
+        EntityKind::Building(b) if owned => (world.building_cost(defs, victim_owner, b), false),
         EntityKind::Building(b) => (defs.building(b).cost, false),
     };
     let p = &mut world.players[killer as usize];

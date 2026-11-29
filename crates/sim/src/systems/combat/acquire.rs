@@ -82,7 +82,7 @@ fn decide(defs: &Defs, w: &World, ctx: &Ctx, i: usize, e: &Entity) -> Option<Opt
             Some(acquire(defs, w, ctx, i, e, atk, range, 0.0))
         }
         EntityKind::Unit(_) => {
-            let u = e.u();
+            let Some(u) = e.unit.as_ref() else { return Some(None) };
             if u.embarked {
                 return Some(None);
             }
@@ -103,7 +103,7 @@ fn decide(defs: &Defs, w: &World, ctx: &Ctx, i: usize, e: &Entity) -> Option<Opt
 
 /// Stance-based automatic engagement for a unit.
 fn auto(defs: &Defs, w: &World, ctx: &Ctx, i: usize, e: &Entity, atk: &AttackDef) -> Option<EntityId> {
-    let (radius, margin) = match e.u().stance {
+    let (radius, margin) = match e.unit.as_ref()?.stance {
         Stance::Passive => return None,
         Stance::Aggressive => (w.unit_stat(defs, e, UnitStat::Sight), KEEP_MARGIN),
         Stance::Defensive => (attack_range(defs, w, e) + DEFENSIVE_EXTRA_RANGE, KEEP_MARGIN),

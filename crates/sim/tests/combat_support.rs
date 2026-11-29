@@ -33,6 +33,31 @@ fn garrisoned_units_heal_two_percent_per_second_capped() {
     assert!(approx(hp(&w, city), 1000.0));
 }
 
+/// `rules.idle_heal_frac` heals "garrisoned or idle in own territory" units: a
+/// garrison must never heal slower than idling outside it.
+#[test]
+fn garrison_heals_at_least_the_idle_rate() {
+    let d = defs_with(|d| d.rules.idle_heal_frac = 0.05);
+    let mut w = world(&d, 1);
+    for y in 0..40 {
+        for x in 0..40 {
+            let i = w.map.idx(x, y);
+            w.territory.owner[i] = 0;
+        }
+    }
+    let city = building(&mut w, &d, 0, "city", v(20.0, 20.0));
+    let g = calm(&mut w, &d, 0, "heavy_inf", v(5.0, 5.0));
+    let idle = calm(&mut w, &d, 0, "heavy_inf", v(30.0, 30.0));
+    garrison(&mut w, g, city);
+    for id in [g, idle] {
+        ent_mut(&mut w, id).hp = 50.0;
+        ent_mut(&mut w, id).u_mut().since_combat = 10.0;
+    }
+    steps(&d, &mut w, secs(&d, 1.0));
+    assert!((hp(&w, idle) - 55.0).abs() < 0.01, "idle {}", hp(&w, idle));
+    assert!((hp(&w, g) - 55.0).abs() < 0.01, "garrisoned {}", hp(&w, g));
+}
+
 #[test]
 fn heal_rate_modifier_multiplies_all_healing() {
     let d = defs_with(|d| add_power(d, vec![Effect::HealRate { pct: 1.0 }]));
@@ -306,6 +331,76 @@ fn combat_is_deterministic_across_runs_and_thread_counts() {
     let killed: u32 = wa.players.iter().map(|p| p.stats.units_killed).sum();
     assert!(killed > 0, "some units died");
     assert!(wa.events.iter().any(|e| matches!(e, GameEvent::Attack { fx: AttackFx::Shell, .. })));
+}
+
+/// Sustained cost: the same 8-player, 1600-unit layout, but nothing can die, so
+/// every tick has full armies acquiring, firing volleys and flying projectiles,
+/// plus a quarter of the units idling far from any enemy (scan cost only).
+/// Run with `cargo test --release -p sovereign-sim --test combat_support -- --ignored combat_perf --nocapture`.
+#[test]
+#[ignore]
+fn combat_perf_steady_state() {
+    let d = defs_with(|d| {
+        for line in ["heavy_inf", "ranged_inf", "light_cav", "siege", "worker"] {
+            unit_mut(d, line).hp = 1.0e9;
+        }
+        for b in ["city", "tower"] {
+            building_mut(d, b).hp = 1.0e9;
+        }
+    });
+    let mut w = World::new_flat(&d, 288, 288, 8);
+    let lines = ["heavy_inf", "ranged_inf", "light_cav", "siege", "worker"];
+    for p in 0..8u8 {
+        let pair = (p / 2) as f32;
+        let cx = 40.0 + (pair % 2.0) * 130.0;
+        let cy = 60.0 + (pair / 2.0).floor() * 130.0;
+        let side = if p % 2 == 0 { -1.0 } else { 1.0 };
+        building(&mut w, &d, p, "city", Vec2::new(cx + side * 30.0, cy));
+        for k in 0..4 {
+            building(&mut w, &d, p, "tower", Vec2::new(cx + side * 22.0, cy - 12.0 + k as f32 * 8.0));
+        }
+        for i in 0..200 {
+            let line = lines[i % lines.len()];
+            let id = if i < 150 {
+                let x = cx - 10.0 + (i % 20) as f32 * 1.0 + (p % 2) as f32 * 0.5;
+                let y = cy - 5.0 + (i / 20) as f32 * 1.0;
+                unit(&mut w, &d, p, line, Vec2::new(x, y))
+            } else {
+                // idle reserve behind the lines, out of sight of every enemy
+                let x = cx + side * 45.0 + (i % 10) as f32 * 1.2;
+                let y = cy - 30.0 + ((i - 150) / 10) as f32 * 1.2;
+                unit(&mut w, &d, p, line, Vec2::new(x, y))
+            };
+            set_stance(&mut w, id, Stance::Aggressive);
+        }
+    }
+    let start = w.entities.len();
+    let n = 400;
+    let (mut worst, mut total) = (0.0f64, 0.0f64);
+    let mut attacks = 0usize;
+    for _ in 0..n {
+        w.tick += 1;
+        w.time += w.dt(&d);
+        w.rebuild_spatial(&d);
+        let t = std::time::Instant::now();
+        combat::update(&d, &mut w);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        worst = worst.max(ms);
+        total += ms;
+        w.cleanup_dead(&d);
+        attacks += count_events(&w, |e| matches!(e, GameEvent::Attack { .. }));
+        w.events.clear();
+    }
+    eprintln!(
+        "steady combat::update avg {:.3} ms, worst {:.3} ms; entities {} -> {}, attacks/s {:.0}",
+        total / n as f64,
+        worst,
+        start,
+        w.entities.len(),
+        attacks as f64 * d.rules.ticks_per_second as f64 / n as f64
+    );
+    assert_eq!(w.entities.len(), start, "nothing can die");
+    assert!(attacks > 1000, "the fight is ongoing: {attacks} attacks");
 }
 
 /// Rough cost check (run with `cargo test --release -- --ignored combat_perf`).

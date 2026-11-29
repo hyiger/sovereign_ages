@@ -122,6 +122,34 @@ fn wonders_cannot_be_captured() {
     assert!(hp(&w, wonder) < 100.0, "attacked instead");
 }
 
+/// Any building that grants wonder points is a wonder for capture purposes,
+/// whatever its category.
+#[test]
+fn buildings_with_wonder_points_cannot_be_captured() {
+    let d = defs_with(|d| {
+        let b = building_mut(d, "barracks");
+        b.category = BuildingCategory::Military;
+        b.wonder_points = 3;
+    });
+    let mut w = world(&d, 2);
+    let site = building(&mut w, &d, 1, "barracks", v(30.5, 30.5));
+    ent_mut(&mut w, site).hp = 10.0;
+    assert!(!combat::can_capture(&d, &w, 0, ent(&w, site)));
+}
+
+#[test]
+fn capture_in_progress_warns_the_owner() {
+    let d = defs();
+    let (mut w, farm, _cap) = farm_scene(&d, 2);
+    let ua = |w: &World| count_events(w, |e| matches!(e, GameEvent::UnderAttack { player: 1, .. }));
+    step(&d, &mut w);
+    assert!(ent(&w, farm).b().capture.is_some());
+    assert_eq!(ua(&w), 1, "the owner is told even though no damage is dealt");
+    steps(&d, &mut w, secs(&d, 3.0));
+    assert_eq!(ua(&w), 1, "throttled like damage notices");
+    assert_eq!(count_events(&w, |e| matches!(e, GameEvent::UnderAttack { player: 0, .. })), 0);
+}
+
 #[test]
 fn fast_capture_halves_the_time() {
     let d = defs_with(|d| add_power(d, vec![Effect::Special("fast_capture".into())]));
@@ -261,6 +289,40 @@ fn city_capture_transfers_linked_buildings_and_updates_players() {
     assert_eq!(w.players[1].pop, pop_before - pop_reserved);
     assert_eq!(count_events(&w, |e| matches!(e, GameEvent::CityCaptured { city: c, from: 1, to: 0 } if *c == city)), 1);
     assert!(w.territory.dirty);
+}
+
+/// Regression: when a city and one of its linked buildings complete their captures
+/// in the same tick, the city transfer flips the linked building first; the later
+/// capture group must not then record progress (and warn the capturer) on what is
+/// already the capturer's own building.
+#[test]
+fn city_and_linked_building_captured_in_the_same_tick() {
+    let d = defs();
+    let mut w = world(&d, 2);
+    let city = building(&mut w, &d, 1, "city", v(30.0, 30.0)); // tiles 28..32
+    let farm = building(&mut w, &d, 1, "farm", v(30.5, 40.5)); // tiles 29..32 × 39..42
+    ent_mut(&mut w, farm).b_mut().city = Some(city);
+    ent_mut(&mut w, city).hp = 100.0;
+    ent_mut(&mut w, farm).hp = 10.0;
+    let cap_city = unit(&mut w, &d, 0, "heavy_inf", v(27.5, 30.0));
+    let cap_farm = unit(&mut w, &d, 0, "heavy_inf", v(28.3, 40.5));
+    set_order(&mut w, cap_city, Order::Capture { target: city });
+    set_order(&mut w, cap_farm, Order::Capture { target: farm });
+    let n = secs(&d, d.rules.capture_time);
+    steps(&d, &mut w, n - 1);
+    assert_eq!(ent(&w, city).owner, 1);
+    assert_eq!(ent(&w, farm).owner, 1);
+    assert!(ent(&w, farm).b().capture.is_some());
+    w.events.clear();
+
+    step(&d, &mut w);
+    assert_eq!(ent(&w, city).owner, 0);
+    let f = ent(&w, farm);
+    assert_eq!(f.owner, 0, "flipped with its city");
+    assert!(f.b().capture.is_none(), "no capture progress on an own building: {:?}", f.b().capture);
+    assert_eq!(count_events(&w, |e| matches!(e, GameEvent::UnderAttack { player: 0, .. })), 0);
+    assert_eq!(ent(&w, cap_farm).u().order, Order::Idle, "the farm capturer's order is done");
+    assert_eq!(w.players[0].stats.cities_captured, 1);
 }
 
 #[test]

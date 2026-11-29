@@ -42,9 +42,11 @@ fn model_fx(model: &str) -> Option<AttackFx> {
     for tok in model.split(|c: char| !c.is_ascii_alphanumeric()) {
         let t = tok.to_ascii_lowercase();
         match t.as_str() {
-            "rocket" | "rockets" | "missile" | "sam" | "launcher" => return Some(AttackFx::Rocket),
-            "bow" | "longbow" | "crossbow" | "sling" | "slinger" | "archer" | "arrow" | "javelin" => fx = fx.or(Some(AttackFx::Arrow)),
-            "musket" | "rifle" | "mg" | "gun" | "machinegun" | "gatling" | "pistol" | "carbine" | "smg" | "arquebus" => {
+            "rocket" | "rockets" | "rocketeer" | "missile" | "missiles" | "sam" | "launcher" => return Some(AttackFx::Rocket),
+            "bow" | "bows" | "bowman" | "bowmen" | "longbow" | "longbowman" | "crossbow" | "crossbowman" | "crossbowmen" | "sling"
+            | "slinger" | "slingers" | "archer" | "archers" | "arrow" | "arrows" | "javelin" | "javelineer" => fx = fx.or(Some(AttackFx::Arrow)),
+            "musket" | "musketeer" | "musketeers" | "rifle" | "rifles" | "rifleman" | "riflemen" | "mg" | "gun" | "gunner"
+            | "gunners" | "machinegun" | "machinegunner" | "gatling" | "pistol" | "carbine" | "smg" | "arquebus" | "arquebusier" => {
                 fx = fx.or(Some(AttackFx::Bullet))
             }
             _ => {}

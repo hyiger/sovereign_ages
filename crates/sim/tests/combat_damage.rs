@@ -58,16 +58,17 @@ fn damage_respects_modifiers_buffs_and_demolish() {
 fn range_checks_use_edge_distance_and_min_range() {
     let d = defs_with(|d| unit_mut(d, "ranged_inf").attack.as_mut().unwrap().min_range = 2.0);
     let mut w = world(&d, 2);
+    // distances are edge to edge: centre distance − both radii (0.35 each)
     let a = unit(&mut w, &d, 0, "heavy_inf", v(10.0, 10.0));
-    let near = unit(&mut w, &d, 1, "heavy_inf", v(10.9, 10.0)); // edge 0.55
-    let far = unit(&mut w, &d, 1, "heavy_inf", v(11.5, 10.0)); // edge 1.15
+    let near = unit(&mut w, &d, 1, "heavy_inf", v(10.9, 10.0)); // edge 0.2
+    let far = unit(&mut w, &d, 1, "heavy_inf", v(11.5, 10.0)); // edge 0.8
     assert!(combat::in_attack_range(&d, &w, ent(&w, a), ent(&w, near)));
     assert!(!combat::in_attack_range(&d, &w, ent(&w, a), ent(&w, far)));
 
     let r = unit(&mut w, &d, 0, "ranged_inf", v(30.0, 30.0));
-    let too_close = unit(&mut w, &d, 1, "heavy_inf", v(31.5, 30.0));
-    let ok = unit(&mut w, &d, 1, "heavy_inf", v(34.0, 30.0));
-    let out = unit(&mut w, &d, 1, "heavy_inf", v(36.5, 30.0));
+    let too_close = unit(&mut w, &d, 1, "heavy_inf", v(31.5, 30.0)); // 0.8 < min 2
+    let ok = unit(&mut w, &d, 1, "heavy_inf", v(34.0, 30.0)); // 3.3
+    let out = unit(&mut w, &d, 1, "heavy_inf", v(37.0, 30.0)); // 6.3 > 6
     assert!(!combat::in_attack_range(&d, &w, ent(&w, r), ent(&w, too_close)));
     assert!(combat::in_attack_range(&d, &w, ent(&w, r), ent(&w, ok)));
     assert!(!combat::in_attack_range(&d, &w, ent(&w, r), ent(&w, out)));
@@ -83,6 +84,31 @@ fn range_checks_use_edge_distance_and_min_range() {
     let out_r = unit(&mut w, &d, 1, "heavy_inf", v(30.0, 50.0)); // 8.65
     assert!(combat::in_attack_range(&d, &w, ent(&w, tower), ent(&w, in_r)));
     assert!(!combat::in_attack_range(&d, &w, ent(&w, tower), ent(&w, out_r)));
+    assert!(approx(combat::attack_distance(&d, &w, ent(&w, tower), ent(&w, in_r)), 7.65));
+    assert!(approx(combat::attack_distance(&d, &w, ent(&w, r), ent(&w, ok)), 3.3));
+}
+
+/// Regression: range used to be measured from the attacker's centre, so a melee unit
+/// whose radius exceeds its range could never reach a unit it was touching.
+#[test]
+fn large_melee_units_reach_targets_they_touch() {
+    let d = defs_with(|d| {
+        let c = unit_mut(d, "light_cav");
+        c.radius = 0.75; // bigger than its 0.6 melee range
+        c.attack.as_mut().unwrap().bonus_vs.clear();
+    });
+    let mut w = world(&d, 2);
+    let a = unit(&mut w, &d, 0, "light_cav", v(10.0, 10.0));
+    // bodies just touching: centre distance = 0.75 + 0.35
+    let t = unit(&mut w, &d, 1, "heavy_inf", v(11.1, 10.0));
+    set_stance(&mut w, t, Stance::Passive);
+    assert!(combat::in_attack_range(&d, &w, ent(&w, a), ent(&w, t)));
+    // a gap wider than the melee range is still out of reach
+    let gap = unit(&mut w, &d, 1, "heavy_inf", v(10.0, 11.8)); // 1.8 − 1.1 = 0.7 > 0.6
+    assert!(!combat::in_attack_range(&d, &w, ent(&w, a), ent(&w, gap)));
+    set_order(&mut w, a, Order::Attack { target: t });
+    step(&d, &mut w);
+    assert!(approx(hp(&w, t), 91.0), "hp {}", hp(&w, t));
 }
 
 #[test]
@@ -288,6 +314,82 @@ fn city_hp_never_drops_below_one() {
     step(&d, &mut w);
     assert!(!w.entities.contains(farm));
     assert_eq!(w.players[0].stats.buildings_razed, 1);
+}
+
+/// Regression: the city hp floor also covered foundations, which cannot be
+/// captured either, so an enemy city foundation was indestructible.
+#[test]
+fn city_foundations_can_be_destroyed() {
+    let d = defs();
+    let mut w = world(&d, 2);
+    let city_bt = bt(&d, "city");
+    let origin = Map::footprint_origin(v(30.0, 30.0), d.building(city_bt).footprint);
+    let site = w.spawn_building(&d, 1, city_bt, origin, false);
+    assert_eq!(w.players[1].city_count, 1);
+    assert!(!combat::can_capture(&d, &w, 0, ent(&w, site)), "foundations are not capturable");
+    let a = unit(&mut w, &d, 0, "heavy_inf", v(27.5, 30.0));
+    set_order(&mut w, a, Order::Attack { target: site });
+    step(&d, &mut w);
+    assert!(!w.entities.contains(site), "the foundation is razed");
+    assert_eq!(w.players[0].stats.buildings_razed, 1);
+    assert_eq!(w.players[1].city_count, 0);
+
+    // a half-built foundation is destroyed too, a finished city still floors at 1 hp
+    let site = w.spawn_building(&d, 1, city_bt, origin, false);
+    ent_mut(&mut w, site).hp = 500.0;
+    assert!(!combat::apply_damage(&d, &mut w, site, 499.0, None, Some(0), AttackFx::Melee));
+    assert!(combat::apply_damage(&d, &mut w, site, 5.0, None, Some(0), AttackFx::Melee));
+    let city = building(&mut w, &d, 1, "city", v(50.0, 50.0));
+    assert!(!combat::apply_damage(&d, &mut w, city, 1.0e6, None, Some(0), AttackFx::Melee));
+    assert!(approx(hp(&w, city), 1.0));
+}
+
+#[test]
+fn non_finite_damage_is_ignored() {
+    let d = defs();
+    let mut w = world(&d, 2);
+    let t = unit(&mut w, &d, 1, "heavy_inf", v(10.0, 10.0));
+    assert!(!combat::apply_damage(&d, &mut w, t, f32::NAN, None, Some(0), AttackFx::Melee));
+    assert!(!combat::apply_damage(&d, &mut w, t, f32::INFINITY, None, Some(0), AttackFx::Melee));
+    assert!(!combat::apply_damage(&d, &mut w, t, -5.0, None, Some(0), AttackFx::Melee));
+    assert!(approx(hp(&w, t), 100.0));
+    assert_eq!(count_events(&w, |e| matches!(e, GameEvent::Hit { .. })), 0);
+}
+
+/// Regression: loot was computed from the base data cost, ignoring the victim
+/// owner's cost modifiers (`World::unit_cost`).
+#[test]
+fn loot_uses_the_victims_modified_cost() {
+    let d = defs_with(|d| {
+        add_power(
+            d,
+            vec![
+                Effect::Special("loot_on_kill".into()),
+                Effect::Loot { pct: 0.5 },
+                Effect::CostPct { target: CostTarget::Units(UnitFilter::Line("worker".into())), pct: -0.5 },
+            ],
+        )
+    });
+    let mut w = world(&d, 2);
+    let worker = tier0(&d, "worker");
+    let paid = w.unit_cost(&d, 1, worker);
+    assert!(approx(paid.food, 25.0), "worker costs 25 food after the discount");
+    let a = unit(&mut w, &d, 0, "heavy_inf", v(10.0, 10.0));
+    let t = unit(&mut w, &d, 1, "worker", v(10.7, 10.0));
+    ent_mut(&mut w, t).hp = 1.0;
+    set_order(&mut w, a, Order::Attack { target: t });
+    step(&d, &mut w);
+    assert!(!w.entities.contains(t));
+    let res = w.players[0].res;
+    assert!(approx(res.gold, paid.total() * combat::LOOT_ON_KILL_FRAC), "gold {}", res.gold);
+    assert!(approx(res.food, paid.food * 0.5), "food {}", res.food);
+
+    // neutral victims fall back to the base cost (no player modifiers to read)
+    let n = unit(&mut w, &d, NEUTRAL, "worker", v(30.0, 30.0));
+    let before = w.players[0].res.gold;
+    assert!(combat::apply_damage(&d, &mut w, n, 100.0, None, Some(0), AttackFx::Melee));
+    let base = d.unit(worker).cost.total();
+    assert!(approx(w.players[0].res.gold - before, base * combat::LOOT_ON_KILL_FRAC));
 }
 
 #[test]

@@ -18,12 +18,14 @@ use crate::entity::{Order, ProdItem};
 use crate::events::GameEvent;
 
 /// Can units of `capturer` capture `b` right now (enemy, constructed, not a wonder, below the hp threshold)?
+/// Any building that grants wonder points counts as a wonder, whatever its category.
 pub fn can_capture(defs: &Defs, world: &World, capturer: PlayerId, b: &Entity) -> bool {
     let Some(bt) = b.building_type() else { return false };
     if b.dead || !b.is_constructed() || !world.is_enemy(capturer, b.owner) {
         return false;
     }
-    if defs.building(bt).category == BuildingCategory::Wonder {
+    let bd = defs.building(bt);
+    if bd.category == BuildingCategory::Wonder || bd.wonder_points > 0 {
         return false;
     }
     b.hp < defs.rules.capture_hp_frac * world.max_hp(defs, b)
@@ -107,6 +109,11 @@ pub(super) fn update(defs: &Defs, world: &mut World, ctx: &Ctx) {
         let Some(be) = world.entities.get(b) else { continue };
         let holder = be.b().capture.map(|c| c.0).filter(|p| group.iter().any(|a| a.1 == *p));
         let player = holder.unwrap_or(group[0].1);
+        // an earlier group this tick may have captured the city this building belongs
+        // to, which already transferred it: never accumulate progress on own buildings
+        if !can_capture(defs, world, player, be) {
+            continue;
+        }
         if defenders_near(defs, world, ctx, player, b) {
             continue; // blocked: hold
         }
@@ -116,6 +123,7 @@ pub(super) fn update(defs: &Defs, world: &mut World, ctx: &Ctx) {
             rate *= 2.0;
         }
         let Some(be) = world.entities.get_mut(b) else { continue };
+        let (victim, pos) = (be.owner, be.pos);
         let bs = be.b_mut();
         let prev = match bs.capture {
             Some((p, s)) if p == player => s,
@@ -127,6 +135,8 @@ pub(super) fn update(defs: &Defs, world: &mut World, ctx: &Ctx) {
             transfer_building(defs, world, b, player);
         } else {
             bs.capture = Some((player, progress));
+            // a capture takes no hp, so warn the owner explicitly (shares the damage throttle)
+            super::damage::notify_under_attack(world, victim, pos);
         }
     }
 

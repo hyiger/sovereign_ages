@@ -257,6 +257,26 @@ fn attack_fx_follows_class_and_model() {
     check("ranged_inf", &|u| u.model = "rifle_infantry".into(), AttackFx::Bullet);
     check("ranged_inf", &|u| u.model = "mg_team".into(), AttackFx::Bullet);
     check("ranged_inf", &|u| u.model = "rocket_team".into(), AttackFx::Rocket);
+    // inflected model keys (regression: only bare tokens such as "musket" matched)
+    check("ranged_inf", &|u| u.model = "crossbowman".into(), AttackFx::Arrow);
+    check(
+        "ranged_inf",
+        &|u| {
+            u.model = "musketeer".into();
+            u.era = 3; // before the generic gunpowder fallback
+        },
+        AttackFx::Bullet,
+    );
+    check("ranged_inf", &|u| u.model = "rifleman".into(), AttackFx::Bullet);
+    check("ranged_inf", &|u| u.model = "machine_gunner".into(), AttackFx::Bullet);
+    check(
+        "ranged_inf",
+        &|u| {
+            u.model = "longbowman".into();
+            u.era = 5; // the model wins over the era fallback
+        },
+        AttackFx::Arrow,
+    );
     check(
         "ranged_inf",
         &|u| {

@@ -20,7 +20,7 @@ pub fn use_ability(defs: &Defs, world: &mut World, unit: EntityId, ability: usiz
     }
     let Some(ut) = e.unit_type() else { return };
     let Some(ab) = defs.unit(ut).abilities.get(ability) else { return };
-    if e.u().ability_cooldown > 0.0 {
+    if e.unit.as_ref().is_none_or(|u| u.ability_cooldown > 0.0) {
         return;
     }
     let (owner, pos) = (e.owner, e.pos);
