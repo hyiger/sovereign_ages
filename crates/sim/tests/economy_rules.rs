@@ -385,6 +385,62 @@ fn caravan_trips_pay_by_distance_uncapped() {
     assert_eq!(economy::trade_arrived(&d, &mut w, car, a, b), 0.0, "destroyed endpoint");
 }
 
+/// Regression: any two own buildings (e.g. two farms) paid trade gold, and any unit
+/// on a Trade order (workers, soldiers) earned it. DESIGN §2: caravans trading
+/// between two of your Cities/Markets.
+#[test]
+fn trade_needs_caravans_between_cities_and_markets() {
+    let d = econ_defs();
+    let mut w = econ_world(&d);
+    let city = w.spawn_building(&d, 0, bt(&d, "city"), IVec2::new(5, 5), true);
+    let market = w.spawn_building(&d, 0, bt(&d, "market"), IVec2::new(45, 5), true);
+    let farm_a = w.spawn_building(&d, 0, bt(&d, "farm"), IVec2::new(5, 40), true);
+    let farm_b = w.spawn_building(&d, 0, bt(&d, "farm"), IVec2::new(45, 40), true);
+    let unbuilt = w.spawn_building(&d, 0, bt(&d, "market"), IVec2::new(45, 25), false);
+    let car = w.spawn_unit(&d, 0, unit_of(&d, &w, 0, "caravan"), Vec2::new(47.0, 9.0));
+    let worker = w.spawn_unit(&d, 0, unit_of(&d, &w, 0, "worker"), Vec2::new(47.0, 9.0));
+
+    assert!(economy::is_trade_post(&d, w.entities.get(city).unwrap()));
+    assert!(economy::is_trade_post(&d, w.entities.get(market).unwrap()));
+    assert!(!economy::is_trade_post(&d, w.entities.get(farm_a).unwrap()));
+    assert!(!economy::is_trade_post(&d, w.entities.get(unbuilt).unwrap()), "foundations do not trade");
+
+    assert_eq!(economy::trade_value(&d, &w, 0, farm_a, farm_b), 0.0, "farms are not trade posts");
+    assert_eq!(economy::trade_arrived(&d, &mut w, car, farm_a, farm_b), 0.0);
+    assert_eq!(economy::trade_arrived(&d, &mut w, car, market, farm_b), 0.0, "one bad endpoint is enough");
+    assert_eq!(economy::trade_arrived(&d, &mut w, car, unbuilt, city), 0.0);
+    assert_eq!(economy::trade_arrived(&d, &mut w, worker, city, market), 0.0, "only caravans trade");
+    assert_eq!(w.players[0].res.gold, 0.0);
+
+    let g = economy::trade_arrived(&d, &mut w, car, city, market);
+    assert!(g > 0.0, "city to market pays");
+    assert!(close(w.players[0].res.gold, g, 1e-4));
+    // a city of another player is not one of ours
+    let enemy_city = w.spawn_building(&d, 1, bt(&d, "city"), IVec2::new(5, 25), true);
+    assert_eq!(economy::trade_value(&d, &w, 0, market, enemy_city), 0.0);
+}
+
+/// Regression: any unit with a WorkRare order (soldiers, workers) produced rare gold.
+#[test]
+fn only_caravans_earn_rare_gold() {
+    let d = econ_defs();
+    let mut w = econ_world(&d);
+    let tile = IVec2::new(30, 30);
+    w.map.tile_mut(30, 30).deposit = Some(DepositKind::Rare(0));
+    let soldier = w.spawn_unit(&d, 0, unit_of(&d, &w, 0, "heavy_inf"), Vec2::new(31.4, 30.5));
+    let worker = w.spawn_unit(&d, 0, unit_of(&d, &w, 0, "worker"), Vec2::new(30.5, 31.4));
+    for u in [soldier, worker] {
+        w.entities.get_mut(u).unwrap().u_mut().order = Order::WorkRare { tile };
+    }
+    run(&d, &mut w, 30.0);
+    assert_eq!(total(&w, 0, Resource::Gold), 0.0);
+    let car = w.spawn_unit(&d, 0, unit_of(&d, &w, 0, "caravan"), Vec2::new(29.5, 30.5));
+    w.entities.get_mut(car).unwrap().u_mut().order = Order::WorkRare { tile };
+    run(&d, &mut w, 30.0);
+    let expected = d.rares[0].gold_per_min * 0.5;
+    assert!(close(total(&w, 0, Resource::Gold), expected, expected * 0.01 + 0.05), "{} vs {expected}", total(&w, 0, Resource::Gold));
+}
+
 #[test]
 fn rares_pay_gold_and_flag_mods() {
     let d = econ_defs();
@@ -578,6 +634,7 @@ fn scripted(d: &Defs) -> String {
     let farm = w.spawn_building(d, 0, bt(d, "farm"), IVec2::new(20, 20), true);
     let camp = w.spawn_building(d, 1, bt(d, "lumber_camp"), IVec2::new(42, 16), true);
     let market = w.spawn_building(d, 0, bt(d, "market"), IVec2::new(5, 20), true);
+    let city = w.spawn_building(d, 0, bt(d, "city"), IVec2::new(50, 5), true);
     w.players[0].mods.gather_cap[Resource::Food.idx()] = 40.0;
     for i in 0..4 {
         gatherer(d, &mut w, 0, "worker", farm, Vec2::new(20.5 + i as f32, 19.5));
@@ -591,7 +648,7 @@ fn scripted(d: &Defs) -> String {
         if t % 200 == 0 {
             economy::market_sell(d, &mut w, 0, Resource::Food, 37.5);
             economy::market_buy(d, &mut w, 0, Resource::Ore, 120.0);
-            economy::trade_arrived(d, &mut w, car, market, farm);
+            assert!(economy::trade_arrived(d, &mut w, car, market, city) > 0.0);
         }
         economy::update(d, &mut w);
         w.refresh_mods(d);

@@ -21,10 +21,13 @@
 //!
 //! Rules (DESIGN.md §2–4, §6–7):
 //! * Everything is paid at enqueue and refunded in full on cancel (`BuildingState::queue_paid`).
-//! * Queued units reserve population (`PlayerState::reserved_pop`); the cap check is
-//!   `pop + reserved_pop + unit.pop <= mods.pop_cap`. `reserved_pop`, `researching`
-//!   and `era_researching` are re-derived from all live queues at the start of
-//!   `update`, so destroyed/captured buildings never leak reservations.
+//! * Population: `PlayerState::pop` is the sum of the pop of every unit the player has
+//!   **plus** units queued for training (as documented on `PlayerState::pop`, and as the
+//!   HUD and the capture code read it); `PlayerState::reserved_pop` is the queued part.
+//!   The cap check is `pop + unit.pop <= mods.pop_cap`. `pop`, `reserved_pop`,
+//!   `researching` and `era_researching` are re-derived from the entity list and all
+//!   live queues at the start of `update`, so destroyed/captured buildings (or another
+//!   system adjusting `pop`) never leak or double-count reservations.
 //! * Unit-line upgrades (`TechDef::upgrade_to`) raise `line_level` and convert every
 //!   existing unit of the line to the new tier, keeping its hp fraction.
 //! * Leaders: adopting a government replaces the leader; a dead leader respawns at
@@ -120,9 +123,10 @@ fn check_place(defs: &Defs, world: &World, player: PlayerId, bt: BuildingTypeId,
     let center = Map::footprint_center(origin, fp);
 
     // territory
-    if bd.placement.own_territory {
+    if bd.placement.own_territory && Map::footprint_tiles(origin, fp).any(|t| territory::owner_at(world, t) != player) {
+        // a first city may be founded anywhere unclaimed (the full-map scan only runs here)
         let exempt = bd.is_city && (p.city_count == 0 || !owns_any_territory(world, player));
-        if !exempt && Map::footprint_tiles(origin, fp).any(|t| territory::owner_at(world, t) != player) {
+        if !exempt {
             return Err(bad("Must be built inside your territory"));
         }
     }
@@ -435,9 +439,20 @@ pub fn queue_progress(defs: &Defs, world: &World, building: EntityId) -> f32 {
     }
 }
 
-/// Population in use including queued units.
+/// Population in use including queued units (`PlayerState::pop`, which already
+/// contains `reserved_pop`).
 pub fn pop_used(world: &World, player: PlayerId) -> u32 {
-    world.players.get(player as usize).map_or(0, |p| p.pop + p.reserved_pop)
+    world.players.get(player as usize).map_or(0, |p| p.pop)
+}
+
+/// Move `pop` of a player's queue reservation out of `pop`/`reserved_pop`
+/// (cancelled, dropped or finished item). Never releases more than is reserved,
+/// so `pop - reserved_pop` (the live units) is preserved.
+fn release_reservation(world: &mut World, player: PlayerId, pop: u32) {
+    let p = &mut world.players[player as usize];
+    let r = pop.min(p.reserved_pop);
+    p.reserved_pop -= r;
+    p.pop = p.pop.saturating_sub(r);
 }
 
 /// Make `queue_paid` parallel to `queue` (re-pricing items if another system edited the queue).
@@ -489,7 +504,8 @@ fn enqueue_one_unit(defs: &Defs, world: &mut World, player: PlayerId, building: 
     let p = &world.players[player as usize];
     let Some(ut) = p.line_unit(defs, line) else { return Err(unavailable("Unit not available yet")) };
     let pop = defs.unit(ut).pop as u32;
-    if pop > 0 && p.pop + p.reserved_pop + pop > p.mods.pop_cap {
+    // `pop` already includes units queued elsewhere
+    if pop > 0 && p.pop + pop > p.mods.pop_cap {
         return Err(CommandError::PopCapReached);
     }
     let cost = train_cost(defs, world, player, ut);
@@ -497,7 +513,9 @@ fn enqueue_one_unit(defs: &Defs, world: &mut World, player: PlayerId, building: 
         return Err(CommandError::CannotAfford);
     }
     pay(world, player, cost);
-    world.players[player as usize].reserved_pop += pop;
+    let p = &mut world.players[player as usize];
+    p.pop += pop;
+    p.reserved_pop += pop;
     push_item(defs, world, building, ProdItem::Train(line), cost);
     Ok(())
 }
@@ -601,8 +619,7 @@ pub fn cancel_queue(defs: &Defs, world: &mut World, player: PlayerId, building: 
     match item {
         ProdItem::Train(line) => {
             let pop = item_pop(defs, world, player, line);
-            let p = &mut world.players[player as usize];
-            p.reserved_pop = p.reserved_pop.saturating_sub(pop);
+            release_reservation(world, player, pop);
         }
         ProdItem::Research(t) => world.players[player as usize].researching[t.idx()] = false,
         ProdItem::AdvanceEra => world.players[player as usize].era_researching = false,
@@ -707,10 +724,10 @@ fn spawn_pos_for(defs: &Defs, world: &World, building: EntityId, ut: UnitTypeId,
 }
 
 fn finish_train(defs: &Defs, world: &mut World, building: EntityId, owner: PlayerId, line: UnitLineId) {
+    // the reservation becomes a live unit: release it, `spawn_unit` adds the pop back
+    let pop = item_pop(defs, world, owner, line);
+    release_reservation(world, owner, pop);
     let Some(ut) = world.players[owner as usize].line_unit(defs, line) else { return };
-    let pop = defs.unit(ut).pop as u32;
-    let p = &mut world.players[owner as usize];
-    p.reserved_pop = p.reserved_pop.saturating_sub(pop);
     let rally = world.entities.get(building).and_then(|e| e.b().rally);
     let pos = spawn_pos_for(defs, world, building, ut, rally);
     let id = world.spawn_unit(defs, owner, ut, pos);
@@ -748,18 +765,34 @@ fn finish_era(defs: &Defs, world: &mut World, player: PlayerId) {
     world.push_event(GameEvent::EraAdvanced { player, era });
 }
 
-/// Re-derive queue reservations (pop, research and era flags) from live queues.
+/// Re-derive population (units + queued) and queue reservations (pop, research and
+/// era flags) from the entity list and live queues.
+///
+/// Units flagged dead but not yet removed still count: `World::cleanup_dead`
+/// subtracts their pop at the end of the tick. Queues of dead buildings do not
+/// count (`cleanup_dead` releases nothing for them).
 fn recompute_reservations(defs: &Defs, world: &mut World) {
     let np = world.players.len();
+    let mut units = vec![0u32; np];
     let mut pop = vec![0u32; np];
     let mut era = vec![false; np];
     let mut research: Vec<(usize, TechId)> = Vec::new();
     for e in world.entities.iter() {
-        if e.dead || e.owner == NEUTRAL || e.owner as usize >= np {
+        if e.owner == NEUTRAL || e.owner as usize >= np {
             continue;
         }
-        let Some(b) = e.building.as_ref() else { continue };
         let pi = e.owner as usize;
+        let b = match e.kind {
+            EntityKind::Unit(ut) => {
+                units[pi] += defs.unit(ut).pop as u32;
+                continue;
+            }
+            EntityKind::Building(_) if e.dead => continue,
+            EntityKind::Building(_) => match e.building.as_ref() {
+                Some(b) => b,
+                None => continue,
+            },
+        };
         for item in &b.queue {
             match *item {
                 ProdItem::Train(line) => pop[pi] += item_pop(defs, world, e.owner, line),
@@ -770,6 +803,7 @@ fn recompute_reservations(defs: &Defs, world: &mut World) {
     }
     for (pi, p) in world.players.iter_mut().enumerate() {
         p.reserved_pop = pop[pi];
+        p.pop = units[pi] + pop[pi];
         p.era_researching = era[pi];
         p.researching.iter_mut().for_each(|r| *r = false);
     }
@@ -799,6 +833,8 @@ pub fn update(defs: &Defs, world: &mut World) {
         }
         if b.queue.is_empty() {
             b.prod_progress = 0.0;
+            // another system (e.g. capture) may have emptied the queue directly
+            b.queue_paid.clear();
             continue;
         }
         if owner == NEUTRAL || owner as usize >= np || !world.players[owner as usize].alive {
@@ -815,6 +851,10 @@ pub fn update(defs: &Defs, world: &mut World) {
             let paid = b.queue_paid.pop_front().unwrap_or(Res::ZERO);
             b.prod_progress = 0.0;
             refund(world, owner, paid);
+            if let ProdItem::Train(line) = item {
+                let pop = item_pop(defs, world, owner, line);
+                release_reservation(world, owner, pop);
+            }
             continue;
         };
         if progress + 1e-4 < total {

@@ -478,30 +478,106 @@ fn queued_units_reserve_population() {
     w.players[0].mods.pop_cap = 4 * pop;
     production::queue_train(&d, &mut w, 0, city, wl, 5).unwrap();
     assert_eq!(w.entities.get(city).unwrap().b().queue.len(), 2, "only two fit under the cap");
+    // `pop` includes queued units (PlayerState::pop doc; the HUD and capture code read it so)
+    assert_eq!(w.players[0].pop, 4 * pop);
     assert_eq!(w.players[0].reserved_pop, 2 * pop);
     assert_eq!(production::pop_used(&w, 0), 4 * pop);
     assert_eq!(production::queue_train(&d, &mut w, 0, city, wl, 1), Err(CommandError::PopCapReached));
+    production::update(&d, &mut w);
+    assert_eq!((w.players[0].pop, w.players[0].reserved_pop), (4 * pop, 2 * pop), "re-derivation agrees");
 
     // finishing one moves its reservation into live population
     let t = w.train_time(&d, 0, ut);
     run_production(&d, &mut w, t + 0.1);
-    assert_eq!(w.players[0].pop, 3 * pop);
+    assert_eq!(units_of(&w, 0, ut).len(), 3);
+    assert_eq!(w.players[0].pop, 4 * pop, "3 live + 1 queued");
     assert_eq!(w.players[0].reserved_pop, pop);
     assert_eq!(production::pop_used(&w, 0), 4 * pop);
     // cancelling releases the reservation
     production::cancel_queue(&d, &mut w, 0, city, 0).unwrap();
     assert_eq!(w.players[0].reserved_pop, 0);
+    assert_eq!(w.players[0].pop, 3 * pop);
     production::update(&d, &mut w);
-    assert_eq!(w.players[0].reserved_pop, 0);
+    assert_eq!((w.players[0].pop, w.players[0].reserved_pop), (3 * pop, 0));
 
     // a destroyed building's queue no longer reserves anything
     let (mut w, city) = world_with_city(&d);
     production::queue_train(&d, &mut w, 0, city, wl, 3).unwrap();
     assert_eq!(w.players[0].reserved_pop, 3 * pop);
+    assert_eq!(w.players[0].pop, 3 * pop);
     w.kill(city, None);
     w.cleanup_dead(&d);
     production::update(&d, &mut w);
     assert_eq!(w.players[0].reserved_pop, 0);
+    assert_eq!(w.players[0].pop, 0);
+}
+
+/// Regression: the capture code (combat) takes a building's queue and subtracts the
+/// queued units from `pop` (it reads `pop` as including queued units). Production
+/// used to keep queued units out of `pop`, so a capture lowered the live count and
+/// let the victim train past the cap. `pop` must stay "units + queued" and heal.
+#[test]
+fn pop_stays_consistent_when_another_system_takes_a_queue() {
+    let d = base_defs();
+    let (mut w, city) = world_with_city(&d);
+    let wl = line(&d, "worker");
+    let ut = w.players[0].line_unit(&d, wl).unwrap();
+    let pop = d.unit(ut).pop as u32;
+    for i in 0..3 {
+        w.spawn_unit(&d, 0, ut, Vec2::new(30.0 + i as f32, 30.0));
+    }
+    w.players[0].mods.pop_cap = 5 * pop;
+    production::queue_train(&d, &mut w, 0, city, wl, 2).unwrap();
+    assert_eq!(w.players[0].pop, 5 * pop);
+
+    // what combat's capture does: take the queue, release the queued pop
+    {
+        let b = w.entities.get_mut(city).unwrap().b_mut();
+        let q = std::mem::take(&mut b.queue);
+        assert_eq!(q.len(), 2);
+    }
+    w.players[0].pop -= 2 * pop;
+    production::update(&d, &mut w);
+    assert_eq!(w.players[0].pop, 3 * pop, "3 live units, nothing queued");
+    assert_eq!(w.players[0].reserved_pop, 0);
+    assert!(w.entities.get(city).unwrap().b().queue_paid.is_empty(), "stale paid list dropped");
+
+    // the cap still holds: exactly two more fit
+    production::queue_train(&d, &mut w, 0, city, wl, 5).unwrap();
+    assert_eq!(w.entities.get(city).unwrap().b().queue.len(), 2);
+    assert_eq!(production::queue_train(&d, &mut w, 0, city, wl, 1), Err(CommandError::PopCapReached));
+    // a cancel refunds exactly what was paid now, not the stale entries
+    let res = w.players[0].res;
+    let cost = production::train_cost(&d, &w, 0, ut);
+    production::cancel_queue(&d, &mut w, 0, city, 1).unwrap();
+    assert_eq!(w.players[0].res, res + cost);
+
+    // a corrupted counter heals on the next production tick
+    w.players[0].pop = 0;
+    production::update(&d, &mut w);
+    assert_eq!(w.players[0].pop, 4 * pop);
+    // the HUD/command-card check `pop + unit.pop > cap` agrees with queue_train
+    let p = &w.players[0];
+    assert_eq!(p.pop + pop > p.mods.pop_cap, production::queue_train(&d, &mut w, 0, city, wl, 1).is_err());
+}
+
+/// Units killed during command application are still counted until `cleanup_dead`
+/// removes them (which subtracts their pop), so the re-derivation never double-counts.
+#[test]
+fn pop_rederivation_agrees_with_cleanup_dead() {
+    let d = base_defs();
+    let (mut w, _) = world_with_city(&d);
+    let ut = w.players[0].line_unit(&d, line(&d, "worker")).unwrap();
+    let pop = d.unit(ut).pop as u32;
+    let a = w.spawn_unit(&d, 0, ut, Vec2::new(30.0, 30.0));
+    w.spawn_unit(&d, 0, ut, Vec2::new(31.0, 30.0));
+    w.kill(a, None);
+    production::update(&d, &mut w);
+    assert_eq!(w.players[0].pop, 2 * pop, "not yet removed");
+    w.cleanup_dead(&d);
+    assert_eq!(w.players[0].pop, pop);
+    production::update(&d, &mut w);
+    assert_eq!(w.players[0].pop, pop);
 }
 
 #[test]
@@ -895,7 +971,7 @@ fn dead_leader_respawns_after_sixty_seconds() {
     w.kill(leader, Some(1));
     w.cleanup_dead(&d);
     run_production(&d, &mut w, 30.0);
-    assert!(w.players[0].leader.map_or(true, |l| !w.entities.alive(l)), "not yet");
+    assert!(w.players[0].leader.is_none_or(|l| !w.entities.alive(l)), "not yet");
     assert!(w.players[0].leader_respawn.unwrap() > 25.0);
     run_production(&d, &mut w, 30.5);
     let l2 = w.players[0].leader.expect("respawned");
@@ -903,6 +979,58 @@ fn dead_leader_respawns_after_sixty_seconds() {
     assert!(w.players[0].leader_respawn.is_none());
     let count = w.entities.iter().filter(|e| e.owner == 0 && e.unit_type() == d.unit_id(&d.governments[0].leader)).count();
     assert_eq!(count, 1, "exactly one leader");
+}
+
+#[test]
+fn leader_waits_for_a_new_seat_when_the_capitol_is_gone() {
+    let d = gov_defs();
+    let (mut w, _) = world_with_city(&d);
+    let seat_bt = d.buildings.iter().position(|b| b.government_seat).map(|i| BuildingTypeId(i as u16)).unwrap();
+    let seat = w.spawn_building(&d, 0, seat_bt, IVec2::new(20, 20), true);
+    production::choose_government(&d, &mut w, 0, GovernmentId(0)).unwrap();
+    let leader = w.players[0].leader.unwrap();
+    w.kill(leader, Some(1));
+    w.kill(seat, Some(1));
+    w.cleanup_dead(&d);
+    run_production(&d, &mut w, LEADER_WAIT + 5.0);
+    let leader_ut = d.unit_id(&d.governments[0].leader);
+    let leaders = |w: &World| w.entities.iter().filter(|e| e.owner == 0 && !e.dead && e.unit_type() == leader_ut).count();
+    assert_eq!(leaders(&w), 0, "no seat, no leader");
+    // a new Capitol: the overdue leader appears at once, exactly once
+    let seat2 = w.spawn_building(&d, 0, seat_bt, IVec2::new(26, 20), true);
+    run_production(&d, &mut w, 0.1);
+    assert_eq!(leaders(&w), 1);
+    let l = w.players[0].leader.unwrap();
+    assert!(w.edge_distance(&d, w.entities.get(l).unwrap().pos, w.entities.get(seat2).unwrap()) < 1.5);
+    run_production(&d, &mut w, 5.0);
+    assert_eq!(leaders(&w), 1);
+}
+
+const LEADER_WAIT: f32 = production::LEADER_RESPAWN_SECS;
+
+#[test]
+fn lines_are_era_gated_and_only_trained_where_listed() {
+    let mut d = base_defs();
+    let stable = bt(&d, "stable");
+    d.buildings[stable.idx()].era = 0;
+    let cav = line(&d, "light_cav");
+    let cav_era = d.unit(d.line_tiers[cav.idx()][0]).era;
+    assert!(cav_era > 0, "placeholder and final data: light cavalry is not a Founding-era line");
+    let (mut w, city) = world_with_city(&d);
+    let st = w.spawn_building(&d, 0, stable, IVec2::new(20, 20), true);
+    assert!(!production::trainable_lines(&d, &w, 0, st).contains(&cav));
+    assert!(matches!(production::queue_train(&d, &mut w, 0, st, cav, 1), Err(CommandError::NotAvailable(_))));
+    w.players[0].era = cav_era;
+    assert!(production::trainable_lines(&d, &w, 0, st).contains(&cav));
+    production::queue_train(&d, &mut w, 0, st, cav, 1).unwrap();
+    // the city does not train cavalry
+    assert!(matches!(production::queue_train(&d, &mut w, 0, city, cav, 1), Err(CommandError::NotAvailable(_))));
+    // foundations neither train nor research
+    let found = w.spawn_building(&d, 0, bt(&d, "academy"), IVec2::new(26, 26), false);
+    let tech = non_upgrade_tech_at(&d, "academy");
+    assert!(production::available_techs(&d, &w, 0, found).is_empty());
+    assert!(matches!(production::queue_research(&d, &mut w, 0, found, tech), Err(CommandError::NotAvailable(_))));
+    assert!(matches!(production::queue_era(&d, &mut w, 0, found), Err(CommandError::NotAvailable(_))));
 }
 
 // ---------------------------------------------------------------------------

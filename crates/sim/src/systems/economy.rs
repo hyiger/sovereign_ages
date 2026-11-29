@@ -15,7 +15,8 @@
 //! * `class_can_gather(class, gather_spec)` — which unit classes may work which buildings.
 //! * `building_efficiency(defs, world, building)` — lumber-camp forest factor (1.0 otherwise).
 //! * `worker_count(world, building)` / `worker_capacity(gather_spec)`.
-//! * `trade_value(defs, world, player, from, to)` — gold a caravan trip would earn.
+//! * `trade_value(defs, world, player, from, to)` — gold a caravan trip would earn;
+//!   `is_trade_post(defs, building)` — valid route endpoint (own constructed city/market).
 //! * `raw_gather_rate(world, player)` / `at_cap(world, player, res)` — HUD amber indicator.
 //! * `has_market(defs, world, player)`, `Market::buy_price / sell_price`, `market_quote_*`.
 //!
@@ -28,6 +29,8 @@
 //!   bookkeeping. A `max_workers` of 0 means "no limit" (docks).
 //! * Fishing boats working a Dock produce when within 2 tiles of a Fish tile that
 //!   lies within the dock's work radius.
+//! * Trade routes pay only between two of the owner's constructed City Centers /
+//!   Markets (`is_trade_post`), and only Caravan-class units earn trade or rare gold.
 //! * Per player and resource, raw gathering is clamped to `mods.gather_cap / 60`
 //!   per second; trickle (`mods.income`), caravans, rares and
 //!   `knowledge_from_buildings` are not capped.
@@ -382,23 +385,36 @@ pub fn find_gather_building(defs: &Defs, world: &World, unit: EntityId, near: Ve
 // Caravans
 // ---------------------------------------------------------------------------
 
-/// Gold a caravan of `player` earns for one trip between two buildings.
+/// Can a building be a caravan route endpoint? Constructed City Centers and Markets
+/// (DESIGN §2: "Caravans trading between two of your Cities/Markets").
+pub fn is_trade_post(defs: &Defs, e: &Entity) -> bool {
+    let Some(bt) = e.building_type() else { return false };
+    !e.dead && e.is_constructed() && (defs.building(bt).is_city || defs.building_id("market") == Some(bt))
+}
+
+/// Does this unit type earn caravan income (trade routes, rare resources)?
+fn is_trader(defs: &Defs, e: &Entity) -> bool {
+    e.unit_type().is_some_and(|ut| defs.unit(ut).class == UnitClass::Caravan)
+}
+
+/// Gold a caravan of `player` earns for one trip between two buildings
+/// (0 unless both are the player's own constructed cities/markets).
 pub fn trade_value(defs: &Defs, world: &World, player: PlayerId, from: EntityId, to: EntityId) -> f32 {
     if player == NEUTRAL || player as usize >= world.players.len() || from == to {
         return 0.0;
     }
     let (Some(a), Some(b)) = (world.entities.get(from), world.entities.get(to)) else { return 0.0 };
     // both ends must still be the trader's own (a captured market stops paying)
-    if a.dead || b.dead || a.owner != player || b.owner != player {
+    if a.owner != player || b.owner != player || !is_trade_post(defs, a) || !is_trade_post(defs, b) {
         return 0.0;
     }
     a.pos.distance(b.pos) * defs.rules.caravan_gold_per_tile * world.players[player as usize].mods.caravan_income
 }
 
 /// A caravan on `Order::Trade` reached `to` after leaving `from`: credit the trip's gold.
-/// Called by behavior; returns the gold credited.
+/// Called by behavior; returns the gold credited. Only Caravan-class units earn.
 pub fn trade_arrived(defs: &Defs, world: &mut World, unit: EntityId, from: EntityId, to: EntityId) -> f32 {
-    let Some(owner) = world.entities.get(unit).filter(|e| !e.dead).map(|e| e.owner) else { return 0.0 };
+    let Some(owner) = world.entities.get(unit).filter(|e| !e.dead && is_trader(defs, e)).map(|e| e.owner) else { return 0.0 };
     let gold = trade_value(defs, world, owner, from, to);
     if gold <= 0.0 {
         return 0.0;
@@ -655,7 +671,8 @@ pub fn update(defs: &Defs, world: &mut World) {
                 let Some(r) = rare_at(world, tile) else { continue };
                 // mirror World::refresh_mods: every unit with the order counts toward the worked set
                 mask[pi * words + r as usize / 64] |= 1u64 << (r % 64);
-                if !e.dead && e.on_map() && tile_distance(e.pos, tile) <= RARE_RANGE {
+                // only caravans earn gold from rares (DESIGN §2)
+                if !e.dead && e.on_map() && is_trader(defs, e) && tile_distance(e.pos, tile) <= RARE_RANGE {
                     if let Some(rd) = defs.rares.get(r as usize) {
                         extra[pi].gold += rd.gold_per_min.max(0.0) / 60.0 * dt;
                     }

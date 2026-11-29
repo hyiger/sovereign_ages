@@ -64,8 +64,9 @@ pub struct PlayerState {
     pub stats: PlayerStats,
     /// Index into the nation's city name list for the next founded city.
     pub next_city_name: usize,
-    /// Population reserved by units queued for training but not yet spawned
-    /// (production system). The cap check is `pop + reserved_pop + unit.pop <= mods.pop_cap`.
+    /// The part of `pop` reserved by units queued for training but not yet spawned
+    /// (production system; `pop` already includes it). The cap check is
+    /// `pop + unit.pop <= mods.pop_cap`; live units are `pop - reserved_pop`.
     #[serde(default)]
     pub reserved_pop: u32,
     /// The current government's leader unit (production system).
