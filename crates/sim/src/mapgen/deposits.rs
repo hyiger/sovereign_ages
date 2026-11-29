@@ -2,11 +2,11 @@
 //! scattered rare resources. Home deposits near each start are placed by
 //! `starts`; the map-wide ones keep their distance from starts for fairness.
 
-use super::grid::{self, bfs_dist, N4};
+use super::grid::{self, bfs_dist, N4, N8};
 use super::post::is_border;
 use super::Gen;
 use crate::defs::DepositKind;
-use crate::map::Terrain;
+use crate::map::{Map, Terrain};
 use crate::rng::Rng;
 use glam::{IVec2, Vec2};
 
@@ -48,7 +48,59 @@ fn random_tile(g: &Gen, rng: &mut Rng) -> (i32, i32) {
     (rng.range_i32(2, g.n - 3), rng.range_i32(2, g.n - 3))
 }
 
-/// Grow a vein of `size` tiles from (x, y) over open land.
+/// Open land with no deposit on any of its eight neighbours, so a one-tile
+/// deposit placed here (a rare) cannot block a mine or well site next to it.
+pub fn rare_spot(g: &Gen, x: i32, y: i32) -> bool {
+    open_land(g, x, y)
+        && N8.iter().all(|&(dx, dy)| {
+            let (nx, ny) = (x + dx, y + dy);
+            !g.map.in_bounds(nx, ny) || g.map.tile(nx, ny).deposit.is_none()
+        })
+}
+
+/// Final pass: drop deposits nobody could work — land oil without room for a
+/// 2×2 well, and ore veins with no 2×2 mine site. No start guarantee relies
+/// on these (the checks only count workable veins), and removing a deposit
+/// only frees building sites.
+pub fn tidy(g: &mut Gen) {
+    let n = g.n;
+    for i in 0..g.map.tiles.len() {
+        let t = g.map.tiles[i];
+        let at = IVec2::new(i as i32 % n, i as i32 / n);
+        if t.deposit == Some(DepositKind::Oil) && !t.terrain.is_water() && !has_site(&g.map, at, DepositKind::Oil) {
+            g.map.tiles[i].deposit = None;
+        }
+    }
+    let map = &g.map;
+    let (lab, sizes) = grid::label(n, n, |i| map.tiles[i].deposit == Some(DepositKind::Ore), true);
+    let mut workable = vec![false; sizes.len()];
+    for (i, &l) in lab.iter().enumerate() {
+        if l != grid::NONE && !workable[l as usize] && has_site(map, IVec2::new(i as i32 % n, i as i32 / n), DepositKind::Ore) {
+            workable[l as usize] = true;
+        }
+    }
+    for (i, &l) in lab.iter().enumerate() {
+        if l != grid::NONE && !workable[l as usize] {
+            g.map.tiles[i].deposit = None;
+        }
+    }
+}
+
+/// Is there a 2×2 building site (mine, well) covering tile `t`: buildable,
+/// forest-free, and free of deposits other than `kind`?
+pub fn has_site(map: &Map, t: IVec2, kind: DepositKind) -> bool {
+    [(t.x - 1, t.y - 1), (t.x, t.y - 1), (t.x - 1, t.y), (t.x, t.y)].iter().any(|&(ox, oy)| {
+        Map::footprint_tiles(IVec2::new(ox, oy), (2, 2)).all(|q| {
+            map.in_bounds(q.x, q.y) && {
+                let tile = map.tile(q.x, q.y);
+                tile.terrain.buildable() && tile.forest == 0 && tile.deposit.is_none_or(|d| d == kind)
+            }
+        })
+    })
+}
+
+/// Grow a vein of `size` tiles from (x, y) over open land. A vein is never
+/// left as a lone tile while an open neighbour (diagonals included) exists.
 pub fn grow_vein(g: &mut Gen, rng: &mut Rng, x: i32, y: i32, size: usize) -> Vec<IVec2> {
     let mut tiles = vec![IVec2::new(x, y)];
     g.map.tile_mut(x, y).deposit = Some(DepositKind::Ore);
@@ -61,6 +113,12 @@ pub fn grow_vein(g: &mut Gen, rng: &mut Rng, x: i32, y: i32, size: usize) -> Vec
         if open_land(g, nx, ny) {
             g.map.tile_mut(nx, ny).deposit = Some(DepositKind::Ore);
             tiles.push(IVec2::new(nx, ny));
+        }
+    }
+    if tiles.len() < 2.min(size) {
+        if let Some(&(dx, dy)) = N8.iter().find(|&&(dx, dy)| open_land(g, x + dx, y + dy)) {
+            g.map.tile_mut(x + dx, y + dy).deposit = Some(DepositKind::Ore);
+            tiles.push(IVec2::new(x + dx, y + dy));
         }
     }
     tiles
@@ -79,7 +137,8 @@ fn ore(g: &mut Gen, rng: &mut Rng, land: usize) {
             continue;
         }
         let p = center(x, y);
-        if near_start(g, p, ORE_START_CLEAR) || !spaced(&placed, p, 7.0) {
+        // 9 apart: two veins (each within 3 tiles of its seed) never touch
+        if near_start(g, p, ORE_START_CLEAR) || !spaced(&placed, p, 9.0) {
             continue;
         }
         // veins favour hills and the flanks of mountains
@@ -96,7 +155,14 @@ fn ore(g: &mut Gen, rng: &mut Rng, land: usize) {
             continue;
         }
         let size = rng.range_i32(2, 4) as usize;
-        grow_vein(g, rng, x, y, size);
+        let vein = grow_vein(g, rng, x, y, size);
+        // a vein is 2–4 tiles and must leave room for a mine; otherwise try elsewhere
+        if vein.len() < 2 || !vein.iter().any(|&t| has_site(&g.map, t, DepositKind::Ore)) {
+            for t in vein {
+                g.map.tile_mut(t.x, t.y).deposit = None;
+            }
+            continue;
+        }
         placed.push(p);
     }
 }
@@ -151,6 +217,7 @@ fn oil(g: &mut Gen, rng: &mut Rng, land: usize) {
                     && labels[g.map.idx(t.x, t.y)] == comp
                     && g.lay.starts.iter().all(|o| o.distance(p) >= 18.0)
                     && spaced(&placed, p, 10.0)
+                    && has_site(&g.map, *t, DepositKind::Oil)
             })
         });
         if let Some(t) = pick {
@@ -164,7 +231,12 @@ fn oil(g: &mut Gen, rng: &mut Rng, land: usize) {
                 break 'fill;
             }
             let p = center(t.x, t.y);
-            if g.map.tile(t.x, t.y).deposit.is_some() || near_start(g, p, 18.0) || !spaced(&placed, p, 10.0) {
+            // a land field needs room for a 2×2 well over it
+            if g.map.tile(t.x, t.y).deposit.is_some()
+                || near_start(g, p, 18.0)
+                || !spaced(&placed, p, 10.0)
+                || !has_site(&g.map, t, DepositKind::Oil)
+            {
                 continue;
             }
             g.map.tile_mut(t.x, t.y).deposit = Some(DepositKind::Oil);
@@ -238,7 +310,7 @@ fn rares(g: &mut Gen, rng: &mut Rng) {
                 return;
             }
             let (x, y) = random_tile(g, rng);
-            if !open_land(g, x, y) {
+            if !rare_spot(g, x, y) {
                 continue;
             }
             let p = center(x, y);
@@ -264,7 +336,7 @@ fn rares(g: &mut Gen, rng: &mut Rng) {
             .into_iter()
             .filter(|t| {
                 let p = center(t.x, t.y);
-                open_land(g, t.x, t.y)
+                rare_spot(g, t.x, t.y)
                     && labels[g.map.idx(t.x, t.y)] == comp
                     && spaced(&placed, p, 8.0)
                     && g.lay.starts.iter().all(|o| o.distance(p) >= 16.0)
@@ -287,7 +359,7 @@ fn rares(g: &mut Gen, rng: &mut Rng) {
         }
         let (x, y) = random_tile(g, rng);
         let p = center(x, y);
-        if open_land(g, x, y) && !near_start(g, p, 13.0) && spaced(&placed, p, 5.0) {
+        if rare_spot(g, x, y) && !near_start(g, p, 13.0) && spaced(&placed, p, 5.0) {
             let k = order[placed.len() % order.len()];
             g.map.tile_mut(x, y).deposit = Some(DepositKind::Rare(k));
             placed.push(p);

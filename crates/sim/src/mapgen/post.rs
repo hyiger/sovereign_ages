@@ -339,6 +339,11 @@ pub fn fix_pockets(g: &mut Gen) {
 }
 
 fn crossing_cost(map: &Map, i: usize) -> Option<u32> {
+    let n = map.w as i32;
+    if map.tiles[i].terrain.is_water() && is_border(n, i as i32 % n, i as i32 / n) {
+        // never fill in the sea border of water-border kinds
+        return None;
+    }
     Some(match map.tiles[i].terrain {
         Terrain::Mountain => 4,
         Terrain::ShallowWater => 3,
@@ -367,7 +372,7 @@ pub fn carve(g: &mut Gen, path: &[usize]) {
             }
             let j = (ny * n + nx) as usize;
             let tj = g.map.tiles[j].terrain;
-            if tj == t && !g.f[j].zone {
+            if tj == t && !g.f[j].zone && !is_border(n, nx, ny) {
                 todo.push(j);
             }
         }

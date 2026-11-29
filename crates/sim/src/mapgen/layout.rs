@@ -448,6 +448,14 @@ pub fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     p.distance(a + ab * t)
 }
 
+/// A river that covers less than `LOOP_MIN` tiles of ground in `LOOP_WINDOW`
+/// steps is circling (it cannot turn tightly enough to hit its target):
+/// the circle is cut off.
+pub const LOOP_WINDOW: usize = 40;
+pub const LOOP_MIN: f32 = 12.0;
+/// Tributaries join their parent river at least this far from every start.
+const JOIN_START_CLEAR: f32 = 26.0;
+
 fn rivers(lay: &mut Layout, n: f32, rng: &mut Rng) {
     let count = if n < 176.0 {
         2
@@ -466,21 +474,41 @@ fn rivers(lay: &mut Layout, n: f32, rng: &mut Rng) {
                 2 => Vec2::new(t, n - 0.5),
                 _ => Vec2::new(0.5, t),
             };
-            // first two rivers cross the map in perpendicular directions; later ones are tributaries
+            // first two rivers cross the map in perpendicular directions; later ones are
+            // tributaries that run from the map edge into the middle stretch of an earlier river
             let side = if k < 2 { (k as u32 + rng.below(2) * 2) % 4 } else { rng.below(4) };
             let from = edge_point(side, rng.range_f32(n * 0.2, n * 0.8));
             let target = if k < 2 {
                 edge_point((side + 2) % 4, rng.range_f32(n * 0.2, n * 0.8))
             } else {
-                Vec2::splat(n * 0.5) + Vec2::new(rng.range_f32(-0.15, 0.15), rng.range_f32(-0.15, 0.15)) * n
+                let mut t = None;
+                for _ in 0..12 {
+                    let Some(r) = rng.pick(&lay.rivers) else { break };
+                    let len = r.pts.len();
+                    if len < 8 {
+                        continue;
+                    }
+                    let q = r.pts[rng.range_i32((len / 4) as i32, (len * 3 / 4) as i32) as usize];
+                    if starts.iter().all(|s| s.distance(q) >= JOIN_START_CLEAR) {
+                        t = Some(q);
+                        break;
+                    }
+                }
+                t.unwrap_or_else(|| Vec2::splat(n * 0.5) + Vec2::new(rng.range_f32(-0.15, 0.15), rng.range_f32(-0.15, 0.15)) * n)
             };
             let mut pos = from;
             let mut dir = (target - from).normalize_or(Vec2::X);
             let mut pts = Vec::new();
             let mut joined = false;
+            let mut looped = false;
             let salt = (k * 31 + attempt) as f32 * 7.3;
             for step in 0..(n as usize * 3) {
                 pts.push(pos);
+                if step >= LOOP_WINDOW && pos.distance(pts[step - LOOP_WINDOW]) < LOOP_MIN {
+                    pts.truncate(step - LOOP_WINDOW + 1);
+                    looped = true;
+                    break;
+                }
                 let wob = meander.fbm(Vec2::new(step as f32, salt), 60.0, 2);
                 let perp = Vec2::new(-dir.y, dir.x);
                 let mut desired = (target - pos).normalize_or(dir) + perp * wob * 1.6;
@@ -497,19 +525,24 @@ fn rivers(lay: &mut Layout, n: f32, rng: &mut Rng) {
                     break;
                 }
                 if k >= 2 && step > 10 {
-                    if pos.distance(target) < 2.0 {
-                        break;
-                    }
                     let hit = lay.rivers.iter().any(|r| r.pts.iter().any(|q| q.distance_squared(pos) < 4.0));
                     if hit {
                         joined = true;
                         break;
                     }
+                    if pos.distance(target) < 2.0 {
+                        break;
+                    }
                 }
             }
             let long_enough = pts.len() as f32 >= n * 0.45 || (joined && pts.len() as f32 >= n * 0.2);
-            if !long_enough && attempt < 7 {
+            // a tributary must end in its parent river, never in open land
+            let good = long_enough && !looped && (k < 2 || joined);
+            if !good && attempt < 7 {
                 continue;
+            }
+            if k >= 2 && !joined {
+                break;
             }
             let len = pts.len().max(1) as f32;
             let scale = (n / 192.0).clamp(0.9, 1.25);
@@ -527,6 +560,43 @@ fn rivers(lay: &mut Layout, n: f32, rng: &mut Rng) {
             }
             lay.rivers.push(River { pts, radius, fords });
             break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn circles(r: &River) -> Option<usize> {
+        (LOOP_WINDOW..r.pts.len()).find(|&i| r.pts[i].distance(r.pts[i - LOOP_WINDOW]) < LOOP_MIN)
+    }
+
+    /// Regression: tributaries used to orbit their target point (they cannot
+    /// turn tightly enough to hit it), stamping small circular lakes of river.
+    #[test]
+    fn rivers_never_circle_and_tributaries_join() {
+        for n in [128u32, 192, 240, 288] {
+            for players in [2usize, 4, 8] {
+                for seed in 0..30u64 {
+                    let mut rng = Rng::new(seed * 977 + n as u64 * 13 + players as u64);
+                    let lay = build(MapKind::Rivers, n, players, &mut rng);
+                    let tag = format!("n {n} {players}p seed {seed}");
+                    assert!(lay.rivers.len() >= 2, "{tag}: two main rivers");
+                    for (k, r) in lay.rivers.iter().enumerate() {
+                        assert_eq!(r.pts.len(), r.radius.len(), "{tag}");
+                        assert!(r.fords.iter().all(|&f| f < r.pts.len()), "{tag}");
+                        if let Some(i) = circles(r) {
+                            panic!("{tag}: river {k} circles at point {i} ({})", r.pts[i]);
+                        }
+                        if k >= 2 {
+                            let end = *r.pts.last().unwrap();
+                            let joined = lay.rivers[..k].iter().any(|o| o.pts.iter().any(|q| q.distance(end) <= 3.01));
+                            assert!(joined, "{tag}: tributary {k} ends in open land at {end}");
+                        }
+                    }
+                }
+            }
         }
     }
 }
