@@ -2369,6 +2369,8 @@ dependencies = [
  "png",
  "pollster",
  "rayon",
+ "ron",
+ "serde",
  "sovereign-sim",
  "wgpu",
  "winit",

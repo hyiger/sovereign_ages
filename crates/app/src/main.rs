@@ -1,15 +1,21 @@
 //! Sovereign Ages — entry point.
 //!
 //! Usage:
-//!   sovereign-ages                      play (windowed)
-//!   sovereign-ages --screenshot out.png [--ticks N] [--size 1600x900] [--seed S] [--spectate]
+//!   sovereign-ages                      play (windowed; starts at the main menu)
+//!   sovereign-ages --screenshot out.png [--ticks N] [--size 1600x900] [--seed S] [--spectate] [--reveal]
+//!                  [--scene NAME] [--mouse X,Y] [--ui-scale K]
 //!                                       render one frame offscreen and exit
+//!
+//! Scenes: game (default: a running match), menu, setup, settings, campaign,
+//! hud (workers selected), city (city centre selected), army (mixed army
+//! selected), pause, tech, scores, postgame, place (building placement).
 
 mod app;
 mod camera;
 mod client;
 mod gpu;
 mod headless;
+mod input;
 mod render;
 mod ui;
 
@@ -24,10 +30,18 @@ struct Args {
     spectate: bool,
     reveal: bool,
     scene: String,
+    scene_given: bool,
+    mouse: Option<(f32, f32)>,
+    ui_scale: Option<f32>,
+}
+
+fn parse_pair(v: &str, sep: char) -> Option<(f32, f32)> {
+    let p: Vec<f32> = v.split(sep).filter_map(|s| s.trim().parse().ok()).collect();
+    (p.len() == 2).then(|| (p[0], p[1]))
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into() };
+    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into(), scene_given: false, mouse: None, ui_scale: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -36,13 +50,15 @@ fn parse_args() -> Args {
             "--seed" => a.seed = it.next().and_then(|v| v.parse().ok()).unwrap_or(1),
             "--spectate" => a.spectate = true,
             "--reveal" => a.reveal = true,
-            "--scene" => a.scene = it.next().unwrap_or_default(),
+            "--scene" => {
+                a.scene = it.next().unwrap_or_default();
+                a.scene_given = true;
+            }
+            "--mouse" => a.mouse = it.next().and_then(|v| parse_pair(&v, ',')),
+            "--ui-scale" => a.ui_scale = it.next().and_then(|v| v.parse().ok()),
             "--size" => {
-                if let Some(v) = it.next() {
-                    let p: Vec<u32> = v.split('x').filter_map(|s| s.parse().ok()).collect();
-                    if p.len() == 2 {
-                        a.size = (p[0], p[1]);
-                    }
+                if let Some((w, h)) = it.next().and_then(|v| parse_pair(&v, 'x')) {
+                    a.size = (w as u32, h as u32);
                 }
             }
             _ => eprintln!("unknown argument: {arg}"),
@@ -51,31 +67,142 @@ fn parse_args() -> Args {
     a
 }
 
-fn main() {
-    let args = parse_args();
-    let defs = Arc::new(sovereign_sim::data::load_embedded());
-    let mut client = client::Client::new(defs);
+/// Scripted states for headless screenshots.
+fn setup_scene(client: &mut client::Client, args: &Args) {
     let mut setup = MatchSetup { seed: args.seed, reveal_map: args.reveal, ..Default::default() };
     if args.spectate {
         for p in &mut setup.players {
             p.controller = Controller::Ai { difficulty: Difficulty::Hard, personality: Personality::Balanced };
         }
     }
-    if args.scene == "game" {
-        client.start_match(setup, 0);
-    }
-
-    if let Some(path) = args.screenshot {
-        let mut h = headless::Headless::new(args.size.0, args.size.1);
-        if let Some(s) = client.session.as_mut() {
-            s.game.run_ticks(args.ticks);
+    match args.scene.as_str() {
+        "menu" => {}
+        "setup" => client.mode = client::Screen::Setup,
+        "settings" => client.settings_open = true,
+        "campaign" => {
+            client.campaign = Some(ui::campaign::CampaignScreen::new(&client.defs, args.seed));
+            client.mode = client::Screen::Campaign;
         }
-        for _ in 0..3 {
+        _ => {
+            client.start_match(setup, 0);
+            if let Some(s) = client.session.as_mut() {
+                s.game.run_ticks(args.ticks);
+            }
+            scripted_match_state(client, &args.scene);
+        }
+    }
+}
+
+fn scripted_match_state(client: &mut client::Client, scene: &str) {
+    let defs = client.defs.clone();
+    let Some(s) = client.session.as_mut() else { return };
+    let viewer = s.viewer;
+    let w = &mut s.game.world;
+    let city = w.player(viewer).capital;
+    let city_pos = city.and_then(|c| w.entities.get(c)).map(|e| e.pos).unwrap_or_default();
+    let workers: Vec<EntityId> = w.owned(viewer).filter(|e| e.unit_type().is_some_and(|u| defs.unit(u).class == UnitClass::Worker)).map(|e| e.id).collect();
+    let now = 0.0;
+    match scene {
+        "hud" | "place" | "pause" | "tech" | "scores" => {
+            s.selection = workers;
+            s.hud.note("Research complete: Martial I", ui::hud::NoteKind::Good, None, now);
+            s.hud.note("Farm completed", ui::hud::NoteKind::Info, Some(city_pos), now);
+            s.hud.note("We are under attack!  (Space)", ui::hud::NoteKind::Alert, Some(city_pos), now);
+            s.hud.note("Not enough resources.", ui::hud::NoteKind::Warn, None, now);
+            if scene == "place" {
+                if let Some(farm) = defs.building_id("farm") {
+                    s.input.targeting = input::Targeting::Place(farm);
+                }
+            }
+            s.menu_open = scene == "pause";
+            s.hud.show_tech = scene == "tech";
+            s.hud.show_scores = scene == "scores";
+        }
+        "city" => {
+            if let Some(c) = city {
+                let lines: Vec<UnitLineId> = defs.building_trains[w.entities.get(c).and_then(|e| e.building_type()).unwrap().idx()].clone();
+                let e = w.entities.get_mut(c).unwrap();
+                let b = e.b_mut();
+                for l in lines.iter().take(2) {
+                    b.queue.push_back(ProdItem::Train(*l));
+                }
+                if let Some(l) = lines.first() {
+                    b.queue.push_back(ProdItem::Train(*l));
+                }
+                b.prod_progress = 6.0;
+                s.selection = vec![c];
+            }
+        }
+        "army" => {
+            let mut ids = Vec::new();
+            let lines = ["heavy_inf", "ranged_inf", "light_cav", "siege", "supply"];
+            let mut k = 0;
+            for (li, l) in lines.iter().enumerate() {
+                let Some(line) = defs.line_id(l) else { continue };
+                let Some(&ut) = defs.line_tiers[line.idx()].first() else { continue };
+                for _ in 0..(6 - li).max(1) {
+                    let a = k as f32 * 0.5;
+                    let pos = city_pos + glam::Vec2::new(7.0 + (k % 6) as f32 * 0.9, -3.0 + (k / 6) as f32 * 0.9) + glam::Vec2::new(a.cos(), a.sin()) * 0.1;
+                    ids.push(w.spawn_unit(&defs, viewer, ut, pos));
+                    k += 1;
+                }
+            }
+            if let Some(h) = ids.get(3).copied() {
+                if let Some(e) = w.entities.get_mut(h) {
+                    e.hp *= 0.45;
+                }
+            }
+            s.selection = ids;
+        }
+        "postgame" => {
+            let t = 1800.0;
+            w.time = t;
+            for (i, p) in w.players.iter_mut().enumerate() {
+                let k = if i == 0 { 1.0 } else { 0.7 };
+                p.stats.score_history = (1..=60).map(|j| (j as f32 * 30.0, (j as f32 * 9.0 * k + (j as f32 * 0.3 + i as f32).sin() * 20.0).max(0.0))).collect();
+                p.score = 540.0 * k;
+                p.stats.units_trained = (60.0 * k) as u32;
+                p.stats.units_killed = (44.0 * k) as u32;
+                p.stats.units_lost = (40.0 / k) as u32;
+                p.stats.buildings_built = (31.0 * k) as u32;
+                p.stats.techs_researched = (22.0 * k) as u32;
+                p.stats.gathered = Res { food: 9000.0 * k, timber: 7000.0 * k, ore: 3000.0 * k, gold: 2500.0 * k, knowledge: 1200.0 * k, fuel: 0.0 };
+                p.era = if i == 0 { 3 } else { 2 };
+            }
+            w.outcome = Some(Outcome { winning_team: Some(0), reason: "Conquest — every enemy city has fallen".into(), time: t });
+            s.outcome_seen = true;
+            client.mode = client::Screen::PostGame;
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    let args = parse_args();
+    let defs = Arc::new(sovereign_sim::data::load_embedded());
+    let mut client = client::Client::new(defs);
+
+    if let Some(path) = args.screenshot.clone() {
+        if let Some(k) = args.ui_scale {
+            client.settings.ui_scale = k;
+        }
+        setup_scene(&mut client, &args);
+        let mut h = headless::Headless::new(args.size.0, args.size.1);
+        if let Some((x, y)) = args.mouse {
+            h.extra_events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+        }
+        for _ in 0..4 {
             h.frame(&mut client);
+            // a pointer event once; egui keeps the position (hover tooltips need a still pointer)
+            h.extra_events.clear();
         }
         h.save_png(&path).expect("write screenshot");
         eprintln!("[headless] wrote {path}");
         return;
+    }
+    // windowed: start at the main menu unless a scene or spectating was requested
+    if args.scene_given || args.spectate {
+        setup_scene(&mut client, &args);
     }
     app::run(client);
 }
