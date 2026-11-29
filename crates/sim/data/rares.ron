@@ -1,1 +1,4 @@
-[]
+// PLACEHOLDER content.
+[
+    (id: "amber", name: "Amber", desc: "Prized resin.", gold_per_min: 20, effects: [GatherRate(res: Timber, pct: 0.05)]),
+]

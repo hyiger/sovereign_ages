@@ -184,13 +184,7 @@ impl Game {
         systems::commands::apply_all(d, world, &cmds);
 
         // 3. Spatial index.
-        let radii: Vec<f32> = world.entities.slots().iter().map(|s| s.as_ref().map_or(0.0, |e| world.radius(d, e))).collect();
-        let mut grid = std::mem::take(&mut world.spatial);
-        if grid.cw == 0 {
-            grid = SpatialGrid::new(world.map.w, world.map.h);
-        }
-        grid.rebuild(&world.entities, |i| radii[i]);
-        world.spatial = grid;
+        world.rebuild_spatial(d);
 
         // 4. Systems in fixed order.
         systems::production::update(d, world);

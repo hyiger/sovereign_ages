@@ -51,6 +51,62 @@ pub struct World {
 }
 
 impl World {
+    /// A bare world for unit tests: flat grass map, `n` players on alternating
+    /// teams, no entities, fog revealed, mods computed. Use `spawn_unit` /
+    /// `spawn_building` to populate it.
+    pub fn new_flat(defs: &Defs, w: u32, h: u32, n: usize) -> World {
+        use crate::setup::{Controller, PlayerSetup, PLAYER_COLORS};
+        let mut setup = MatchSetup::default();
+        setup.players = (0..n)
+            .map(|i| PlayerSetup {
+                name: format!("P{i}"),
+                nation: defs.nations.first().map(|n| n.id.clone()),
+                team: i as u8,
+                color: PLAYER_COLORS[i % 8],
+                controller: Controller::Human,
+                ..Default::default()
+            })
+            .collect();
+        setup.reveal_map = true;
+        let mut map = Map::new(w, h);
+        for t in &mut map.tiles {
+            t.terrain = crate::map::Terrain::Grass;
+            t.height = 0.3;
+        }
+        let players = (0..n)
+            .map(|i| PlayerState::new(i as PlayerId, format!("P{i}"), NationId(0), i as u8, PLAYER_COLORS[i % 8], Controller::Human, defs))
+            .collect();
+        let mut world = World {
+            tick: 0,
+            time: 0.0,
+            setup,
+            map,
+            players,
+            entities: Entities::default(),
+            projectiles: Vec::new(),
+            territory: Territory::new(w, h),
+            fog: Fog::new(w, h, n, true),
+            market: Market::default(),
+            spatial: SpatialGrid::new(w, h),
+            rng: Rng::new(1),
+            events: Vec::new(),
+            outcome: None,
+        };
+        world.refresh_mods(defs);
+        world
+    }
+
+    /// Rebuild the spatial index (normally done by `Game::step`; tests call it directly).
+    pub fn rebuild_spatial(&mut self, defs: &Defs) {
+        let radii: Vec<f32> = self.entities.slots().iter().map(|s| s.as_ref().map_or(0.0, |e| self.radius(defs, e))).collect();
+        let mut grid = std::mem::take(&mut self.spatial);
+        if grid.cw == 0 {
+            grid = SpatialGrid::new(self.map.w, self.map.h);
+        }
+        grid.rebuild(&self.entities, |i| radii[i]);
+        self.spatial = grid;
+    }
+
     pub fn dt(&self, defs: &Defs) -> f32 {
         1.0 / defs.rules.ticks_per_second as f32
     }

@@ -10,5 +10,5 @@
     max_pop_cap: 200,
     base_city_limit: 2,
     base_gather_cap: (food: 120, timber: 120, ore: 90, gold: 90, knowledge: 60, fuel: 80),
-    start_units: [("worker", 6)],
+    start_units: [("worker", 5), ("scout", 1)],
 )

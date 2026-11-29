@@ -81,8 +81,10 @@ Six resources: **Food, Timber, Ore, Gold, Knowledge, Fuel**.
   adjacent for `rules.capture_time` seconds while no enemy military unit is
   within 6 tiles of the city. The city changes owner at 50 % hp together with
   every building whose `city` is that city; its garrison is ejected. Other
-  buildings can be captured the same way if they are not Wonders. Buildings
-  that are not cities and are reduced to 0 hp are destroyed.
+  buildings can be captured the same way if they are not Wonders.
+* **Cities cannot be destroyed by damage** — a City Center's hp never drops below 1
+  from attacks; it must be captured (its owner may still delete it). All other
+  buildings are destroyed at 0 hp.
 
 ## 4. Eras and research
 

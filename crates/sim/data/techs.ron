@@ -1,4 +1,13 @@
+// PLACEHOLDER content (canonical ids only). Replaced by the full tree.
 [
     (id: "drill", name: "Drill", building: "barracks", era: 0, cost: (food: 100, gold: 50), time: 30,
      effects: [UnitStat(units: Military, stat: Hp, pct: 0.1)]),
+    (id: "martial_1", name: "Martial I", building: "academy", era: 0, cost: (food: 80, timber: 60), time: 30, track: Martial, level: 1,
+     effects: [PopCap(15)]),
+    (id: "civic_1", name: "Civic I", building: "academy", era: 0, cost: (food: 80, timber: 60), time: 30, track: Civic, level: 1,
+     effects: [CityLimit(1), Influence(pct: 0.1), UnlockGovernmentTier(1)]),
+    (id: "commerce_1", name: "Commerce I", building: "academy", era: 0, cost: (food: 80, timber: 60), time: 30, track: Commerce, level: 1,
+     effects: [GatherCapPct(res: Food, pct: 0.35), GatherCapPct(res: Timber, pct: 0.35), GatherCapPct(res: Ore, pct: 0.35)]),
+    (id: "science_1", name: "Science I", building: "academy", era: 0, cost: (food: 80, knowledge: 30), time: 30, track: Science, level: 1,
+     effects: [CostPct(target: Research, pct: -0.05)]),
 ]

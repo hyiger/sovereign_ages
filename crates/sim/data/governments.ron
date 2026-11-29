@@ -1,3 +1,4 @@
+// PLACEHOLDER content.
 [
-    (id: "council", name: "Council", tier: 1, leader: "chief", effects: [PopCap(10)]),
+    (id: "council", name: "Council of Elders", tier: 1, leader: "chief", effects: [PopCap(10)]),
 ]
