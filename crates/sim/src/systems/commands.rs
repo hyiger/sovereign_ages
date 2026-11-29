@@ -158,6 +158,10 @@ pub fn apply(defs: &Defs, world: &mut World, player: PlayerId, cmd: &Command) ->
         Command::Trade { units, from, to } => {
             own_building(world, player, *from)?;
             own_building(world, player, *to)?;
+            let ok = |id: &EntityId| world.entities.get(*id).map_or(false, |e| economy::is_trade_post(defs, e));
+            if from == to || !ok(from) || !ok(to) {
+                return Err(CommandError::NotAvailable("Trade routes need two different cities or markets".into()));
+            }
             for u in own_units(world, player, units) {
                 behavior::issue(world, u, Order::Trade { from: *from, to: *to, to_dest: true }, false);
             }

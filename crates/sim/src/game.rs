@@ -46,6 +46,20 @@ impl Game {
                 .unwrap_or_else(|| NationId(rng.below(d.nations.len() as u32) as u16));
             let mut p = PlayerState::new(i as PlayerId, ps.name.clone(), nation, ps.team, ps.color, ps.controller, d);
             p.era = setup.start_era.min(d.era_count().saturating_sub(1));
+            // A later start era begins with every unit line already upgraded to that era.
+            if p.era > 0 {
+                for (li, tiers) in p.line_tiers.iter().enumerate() {
+                    let lvl = tiers.iter().rposition(|t| d.unit(*t).era <= p.era).unwrap_or(0);
+                    p.line_level[li] = lvl as u8;
+                }
+                for (ti, t) in d.techs.iter().enumerate() {
+                    if let Some(u) = t.upgrade_to {
+                        if d.unit(u).era <= p.era {
+                            p.techs[ti] = true;
+                        }
+                    }
+                }
+            }
             players.push(p);
         }
 
