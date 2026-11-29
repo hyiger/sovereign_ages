@@ -1,14 +1,30 @@
+// Sovereign Ages - global rules.
 (
     ticks_per_second: 20,
+    // Low / Standard / High / Deathmatch
     start_res: [
-        (food: 150, timber: 150, ore: 50, gold: 50),
-        (food: 300, timber: 300, ore: 100, gold: 100),
-        (food: 600, timber: 600, ore: 300, gold: 300, knowledge: 100),
+        (food: 150, timber: 150, ore: 50, gold: 30),
+        (food: 300, timber: 300, ore: 100, gold: 60),
+        (food: 600, timber: 600, ore: 300, gold: 200, knowledge: 100),
         (food: 4000, timber: 4000, ore: 3000, gold: 3000, knowledge: 2000, fuel: 2000),
     ],
-    base_pop_cap: 30,
-    max_pop_cap: 200,
-    base_city_limit: 2,
-    base_gather_cap: (food: 120, timber: 120, ore: 90, gold: 90, knowledge: 60, fuel: 80),
+    base_pop_cap: 30, // + Martial track, Royal Census, governments, wonders
+    max_pop_cap: 200, // hard limit
+    base_city_limit: 2, // +1 at Civic I, III, V
+    base_gather_cap: (food: 140, timber: 140, ore: 100, gold: 100, knowledge: 60, fuel: 100), // per minute; x1.05 per era reached, +35 % per Commerce level, + economy techs
     start_units: [("worker", 5), ("scout", 1)],
+    attrition_frac_per_sec: 0.008, // of max hp per second, x(1 + 0.25 per Civic level of the defender)
+    attrition_grace: 4, // seconds inside enemy borders before attrition starts
+    capture_hp_frac: 0.25, // a city below 25 % hp can be captured
+    capture_time: 8, // seconds of uncontested occupation (halved by fast_capture)
+    upgrade_cost_mult: 3, // line upgrade cost = next tier unit cost x 3
+    upgrade_time: 30,
+    caravan_gold_per_tile: 0.2, // ~29 Gold/min per Bronze caravan on any route length
+    market_base_price: 100,
+    market_drift: 3,
+    cap_per_era_mult: 1.05,
+    queue_limit: 5,
+    territory_interval: 1,
+    fog_interval: 0.25,
+    idle_heal_frac: 0.003, // hp fraction/s for garrisoned or idle units in own territory
 )

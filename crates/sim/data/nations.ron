@@ -1,5 +1,322 @@
+// Sovereign Ages - eighteen fictional nations.
+// The first nation is the default for World::new_flat test worlds.
 [
-    (id: "testland", name: "Testland", adjective: "Testlandic", color: (40, 110, 220),
-     powers: [(name: "Thrift", desc: "Buildings cost less.", effects: [CostPct(target: Buildings(All), pct: -0.1)])],
-     city_names: ["Alpha", "Beta"]),
+    (id: "valdren", name: "Valdren", adjective: "Valdrish", color: (52, 110, 196),
+      desc: "A patient river kingdom of locks, mills and terraced fields. The Valdrish build slowly and carefully, and what they build lasts a thousand years.",
+      powers: [
+          (name: "Founders' Stores", desc: "Start with +150 Food, +150 Timber and +50 Ore.",
+              effects: [StartResources((food: 150, timber: 150, ore: 50))]),
+          (name: "Many Hands", desc: "Start with 2 extra workers.", effects: [FreeUnits(line: "worker", count: 2)]),
+          (
+              name: "Old Masons",
+              desc: "Wonders cost 20 % less and rise 20 % faster.",
+              effects: [
+                  CostPct(target: Buildings(Category(Wonder)), pct: -0.2),
+                  TimePct(target: Buildings(Category(Wonder)), pct: -0.2),
+              ],
+          ),
+      ],
+      city_names: [
+          "Valdmoor", "Ostwyke", "Harrowmere", "Linden Ford", "Saltbridge", "Greywater", "Mellingham", "Eddisford",
+          "Tannerholt", "Brightlock", "Rookhaven", "Wendmoor", "Allerby", "Coldharrow",
+      ],
+      leader_names: [
+          "Queen Aldreda the Patient", "King Corwin Lockwright", "Hesper Vald", "Edmar the Builder",
+          "Isolde Greywater", "Bertram Mellings",
+      ]),
+    (id: "korrath", name: "Korrath Holds", adjective: "Korrathi", color: (158, 58, 40),
+      desc: "Mountain clans who carve their halls into the living rock. Every Korrathi is raised to storm a gate and carry home its treasure.",
+      powers: [
+          (name: "Storm the Gates", desc: "Capture cities in half the time; light infantry +10 % speed.",
+              effects: [Special("fast_capture"), UnitStat(units: Class(LightInfantry), stat: Speed, pct: 0.1)]),
+          (name: "Spoils of the Holds", desc: "Every kill pays 25 % of the victim's cost in Gold.",
+              effects: [Special("loot_on_kill")]),
+          (name: "Mountain Blood", desc: "Melee infantry +10 % hp.",
+              effects: [UnitStat(units: Armor(Infantry), stat: Hp, pct: 0.1)]),
+      ],
+      city_names: [
+          "Korr Dun", "Gravelhold", "Hammerdeep", "Ironcrag", "Stonevault", "Brakkar", "Deephollow", "Thunmar",
+          "Skarnhold", "Granite Gate", "Emberhold", "Durak Pass", "Highcairn",
+      ],
+      leader_names: [
+          "Thane Borga", "Ulfrida Stonehand", "Grimvald the Red", "Hakka Ironjaw", "Brunhal Deepdelver",
+          "Sigrun Cragborn",
+      ]),
+    (id: "ostmere", name: "Ostmere", adjective: "Ostmeric", color: (64, 128, 150),
+      desc: "Seafarers of the grey northern fjords who row wherever there is plunder. They live off any shore they land on and never go hungry.",
+      powers: [
+          (name: "Raiders' Endurance", desc: "Your units never suffer attrition.",
+              effects: [Special("no_attrition_taken")]),
+          (
+              name: "Longship Wrights",
+              desc: "Ships train 25 % faster and sail 10 % faster.",
+              effects: [
+                  TimePct(target: Units(Domain(Water)), pct: -0.25),
+                  UnitStat(units: Domain(Water), stat: Speed, pct: 0.1),
+              ],
+          ),
+      ],
+      city_names: [
+          "Ostmere", "Fjallvik", "Skerholm", "Grimshaven", "Ravensund", "Tidevall", "Saltvik", "Wavehold", "Ulvsted",
+          "Frostharbor", "Kelpness", "Stormwick", "Breakwater",
+      ],
+      leader_names: [
+          "Jarl Eirik Saltbeard", "Ragna Wavecaller", "Torvald Ostmar", "Helka the Grey", "Sten Ravensson",
+          "Asta Keelbreaker",
+      ]),
+    (id: "tal_shirun", name: "Tal-Shirun", adjective: "Shiruni", color: (214, 170, 80),
+      desc: "A confederacy of oasis cities bound together by caravan roads. The Shiruni navigate the dunes by the stars and trade with everyone.",
+      powers: [
+          (name: "Star Roads", desc: "Caravans +25 % income, +50 % sight and reveal their routes.",
+              effects: [Special("caravan_vision"), CaravanIncome(pct: 0.25)]),
+          (name: "Oasis Wells", desc: "Gold cap +20 %; units take 25 % less attrition.",
+              effects: [GatherCapPct(res: Gold, pct: 0.2), AttritionResist(pct: 0.25)]),
+      ],
+      city_names: [
+          "Tal-Shirun", "Qasr Ilhar", "Sandmouth", "Zahrabad", "Mirage Wells", "Ashkari", "Dunehaven", "Ilmeret",
+          "Seven Palms", "Khemir", "Saffra", "Tamarisk Gate", "Burnished Rock",
+      ],
+      leader_names: [
+          "Caravan-Queen Ilhara", "Qadim Sand-Eye", "Zarif the Wanderer", "Nazreen of the Wells", "Haddar Starguide",
+          "Samira Dunewalker",
+      ]),
+    (id: "ombrasa", name: "Ombrasa", adjective: "Ombrasan", color: (30, 120, 52),
+      desc: "A rain-forest kingdom ruled from palaces of carved hardwood. Its war elephants are the terror of every neighbour.",
+      powers: [
+          (name: "Canopy Lords", desc: "Timber rate +15 %.", effects: [GatherRate(res: Timber, pct: 0.15)]),
+          (
+              name: "Beasts of War",
+              desc: "Heavy cavalry +10 % hp and 10 % cheaper.",
+              effects: [
+                  UnitStat(units: Class(HeavyCavalry), stat: Hp, pct: 0.1),
+                  CostPct(target: Units(Class(HeavyCavalry)), pct: -0.1),
+              ],
+          ),
+          (name: "Sacred Groves", desc: "Healing +40 %.", effects: [HealRate(pct: 0.4)]),
+      ],
+      city_names: [
+          "Ombrasa", "Kessuvi", "Tamboro", "Lumora Falls", "Vashango", "Iriketa", "Mbelo Ridge", "Sangadu", "Okowa",
+          "Zimbari", "Rainhollow", "Tuskgate", "Fernmouth",
+      ],
+      leader_names: [
+          "Queen Nyamba Tusk-Crowned", "King Obaru", "Selenka of the Canopy", "Mwenda Rainmaker",
+          "Ishola the Elephant-Lord", "Taziri Vine-Wise",
+      ]),
+    (id: "mhorvane", name: "Mhorvane", adjective: "Mhorvic", color: (190, 122, 48),
+      desc: "Horse clans of the endless grass sea who count wealth in herds. A Mhorvic child rides before it walks.",
+      powers: [
+          (name: "Endless Herds", desc: "Cavalry regenerate out of combat and cost 10 % less.",
+              effects: [Special("cavalry_regen"), CostPct(target: Units(Armor(Cavalry)), pct: -0.1)]),
+          (name: "Wind of the Steppe", desc: "Cavalry +10 % speed.",
+              effects: [UnitStat(units: Armor(Cavalry), stat: Speed, pct: 0.1)]),
+      ],
+      city_names: [
+          "Mhorgal", "Windmarch", "Yurtstead", "Altun Bar", "Grassfire", "Silvermane", "Hoofreach", "Sky Camp",
+          "Kharun", "Ossut", "Blue Horse Ford", "Ulgat", "Tall Grass",
+      ],
+      leader_names: [
+          "Khan Batur Windborn", "Oyuna Swiftbow", "Jochar the Rider", "Sarnai of the Herds", "Kuldar Stormhoof",
+          "Altani Bowmaiden",
+      ]),
+    (id: "caldessa", name: "Caldessa", adjective: "Caldessan", color: (140, 30, 64),
+      desc: "A lagoon republic of bankers, glassblowers and hired captains. In Caldessa everything has a price, including victory.",
+      powers: [
+          (name: "Counting Houses", desc: "Market prices 25 % better; +15 Gold/min.",
+              effects: [MarketBonus(pct: 0.25), Income(res: Gold, per_min: 15)]),
+          (name: "Charter Fleets", desc: "Caravan income +15 %, Gold cap +25 %.",
+              effects: [CaravanIncome(pct: 0.15), GatherCapPct(res: Gold, pct: 0.25)]),
+          (name: "Hired Swords", desc: "Military units train 10 % faster.",
+              effects: [TimePct(target: Units(Military), pct: -0.1)]),
+      ],
+      city_names: [
+          "Caldessa", "Porto Varre", "Lucenza", "Miravella", "Sant'Orlo", "Belcaro", "Torremare", "Ambreccia",
+          "Vallena", "Corvaso", "Fiorgento", "Sestriva", "Lantera",
+      ],
+      leader_names: [
+          "Magnifica Livia Orsenna", "Ser Cosimo Belcaro", "Primo Teobaldo Marr", "Donna Serafina Gilt",
+          "Ser Orlando Vallena", "Lady Bianca Coinwright",
+      ]),
+    (id: "ysmaren", name: "Ysmaren", adjective: "Ysmarene", color: (226, 226, 236),
+      desc: "White-marble city-states where philosophers argue in every square. Their libraries are older than most kingdoms.",
+      powers: [
+          (name: "Lamp of Learning", desc: "Scholars produce 50 % more Knowledge.",
+              effects: [Special("scholar_double")]),
+          (name: "Disputation Halls", desc: "Research costs 10 % less.",
+              effects: [CostPct(target: Research, pct: -0.1)]),
+          (name: "Inkwell Treasury", desc: "Start with +100 Knowledge.", effects: [StartResources((knowledge: 100))]),
+      ],
+      city_names: [
+          "Ysmaren", "Thaloria", "Pellenis", "Ithrame", "Corenthe", "Myrrhaeum", "Asterion", "Kallidra", "Nerissa",
+          "Orphalis", "Selune", "Vathira", "Elyndra",
+      ],
+      leader_names: [
+          "Archon Melantha", "Philorin the Sage", "Theodra Lampbearer", "Kallias Inkhand", "Sophrona of the Stoa",
+          "Demetrion Starward",
+      ]),
+    (id: "zerathi", name: "Zerath", adjective: "Zerathi", color: (222, 182, 30),
+      desc: "A vast empire governed by examinations, ledgers and road-posts. Its emperors found cities the way others plant trees.",
+      powers: [
+          (name: "Twin Capitals", desc: "Start the game with a second City Center.",
+              effects: [Special("start_extra_city")]),
+          (name: "Imperial Surveyors", desc: "Borders +15 %.", effects: [Influence(pct: 0.15)]),
+      ],
+      city_names: [
+          "Zerath", "Pashmar", "Ivanshar", "Kuristan", "Jade Gate", "Saffron Seat", "Darvesh", "Hazarak", "Tirazan",
+          "Esfaran", "Shahrevan", "Orumi", "Pearl Terrace",
+      ],
+      leader_names: [
+          "Empress Roshana", "Emperor Darvan the Measured", "Minister Tavir", "Empress Navira", "Emperor Kesrom",
+          "Regent Amitra",
+      ]),
+    (id: "brannoch", name: "Brannoch", adjective: "Brannish", color: (120, 160, 40),
+      desc: "Forest tribes who sing to the oaks before they fell them. When a Brannish clan founds a new hall, kin come from every glen.",
+      powers: [
+          (name: "Clan Kinship", desc: "Each new city arrives with 2 free workers.",
+              effects: [Special("free_workers_on_city")]),
+          (name: "Heartwood", desc: "Timber rate +20 %.", effects: [GatherRate(res: Timber, pct: 0.2)]),
+      ],
+      city_names: [
+          "Brannoch", "Dun Morrow", "Caer Ellis", "Glenwyrd", "Thornvale", "Ashgrove", "Mossbarrow", "Rowan Hill",
+          "Larchmere", "Fernwhistle", "Oakhollow", "Wyrmwood", "Tir Calla",
+      ],
+      leader_names: [
+          "High Chief Morwen", "Branoc the Tall", "Elowen Oakheart", "Fergal Thornspear", "Cadha Mistwalker",
+          "Rhun Bearcloak",
+      ]),
+    (id: "akkoran", name: "Akkora", adjective: "Akkorani", color: (222, 92, 30),
+      desc: "Forge-cities clustered on the slopes of smoking volcanoes. Akkorani smiths reforge an army's weapons overnight.",
+      powers: [
+          (name: "Forge Masters", desc: "Line upgrades complete instantly and cost 15 % less.",
+              effects: [Special("instant_upgrade"), CostPct(target: LineUpgrades, pct: -0.15)]),
+          (name: "Deep Veins", desc: "Ore rate +15 %.", effects: [GatherRate(res: Ore, pct: 0.15)]),
+      ],
+      city_names: [
+          "Akkora", "Ashkur", "Emberreach", "Cinder Gate", "Basalt Throne", "Kurgal", "Smelterhold", "Obsidian Rim",
+          "Narsu", "Pyrrak", "Forgewell", "Lavaford", "Sulfurmouth",
+      ],
+      leader_names: [
+          "Forge-King Urzak", "Ishtava Flamehand", "Belzor the Smith", "Kirra Ashborn", "Tazmun Cinderlord",
+          "Ninsar Anvilwise",
+      ]),
+    (id: "pelloria", name: "Pelloria", adjective: "Pellorian", color: (40, 160, 212),
+      desc: "Olive-growing islanders whose harbours shelter a thousand keels. The sea feeds them, defends them and makes them rich.",
+      powers: [
+          (name: "Cedar Keels", desc: "Ships cost 50 % less Timber.", effects: [Special("ship_cost_half_timber")]),
+          (name: "Bountiful Shoals", desc: "Fishing boats gather 25 % faster.",
+              effects: [UnitStat(units: Class(FishingBoat), stat: GatherRate, pct: 0.25)]),
+          (name: "Harbor Walls", desc: "Docks +50 % hp.",
+              effects: [BuildingStat(buildings: Building("dock"), stat: Hp, pct: 0.5)]),
+      ],
+      city_names: [
+          "Pelloria", "Marenza", "Calypte", "Seabright", "Olivane", "Tessara", "Coralis", "Portelle", "Saltmarsh",
+          "Gullhaven", "Azurine", "Shellcove", "Wavecrest",
+      ],
+      leader_names: [
+          "Admiral Cassia Brine", "Lord Teodor Gull", "Navarch Iliana", "Captain-Regent Marcen",
+          "Lady Seraphine Wave", "Admiral Doran Keel",
+      ]),
+    (id: "druvask", name: "Druvask", adjective: "Druvaski", color: (168, 200, 232),
+      desc: "Princedoms of the frozen taiga, guarded by palisades and endless winter. Invaders who march in rarely march out.",
+      powers: [
+          (name: "The Long Winter", desc: "Attrition inflicted +50 % and can kill.",
+              effects: [Special("lethal_attrition"), Attrition(pct: 0.5)]),
+          (name: "Frontier Stockades", desc: "Towers and forts project 50 % more border and cost 20 % less.",
+              effects: [Special("border_forts"), CostPct(target: Buildings(Category(Defense)), pct: -0.2)]),
+      ],
+      city_names: [
+          "Druvask", "Yarvost", "Belogor", "Snezhan", "Kolvara", "Ledyana", "Volkanna", "Zimreth", "Pelyna",
+          "Krasnet", "Burannik", "Ilmara", "Vetrovka",
+      ],
+      leader_names: [
+          "Voivode Rada Frostborn", "Grand Prince Yaromir", "Mirena the White", "Dobran Ironfrost",
+          "Zorya Winterhold", "Bogdar the Unbending",
+      ]),
+    (id: "sennagar", name: "Sennagar", adjective: "Sennagari", color: (220, 118, 170),
+      desc: "Rice-growing kingdoms of a great river delta, rich with every flood. Their granaries are temples and their temples are granaries.",
+      powers: [
+          (name: "Flood Gift", desc: "The first farm of every city is free; Food rate +10 %.",
+              effects: [Special("free_first_farm"), GatherRate(res: Food, pct: 0.1)]),
+          (name: "Granary Temples", desc: "Food cap +15 %.", effects: [GatherCapPct(res: Food, pct: 0.15)]),
+      ],
+      city_names: [
+          "Sennagar", "Lotus Reach", "Kanthavar", "Reedhaven", "Ushpala", "Mirathi", "Nilavet", "Silt Gate",
+          "Paddyford", "Harvaneh", "Ombrel", "Ketumar", "Rainmouth",
+      ],
+      leader_names: [
+          "Matriarch Ishvani", "Lord Haran of the Floods", "Devika Rice-Queen", "Prabhan the Steward",
+          "Sunaya Lotusborn", "Maheel Silt-Keeper",
+      ]),
+    (id: "iridane", name: "Iridane", adjective: "Iridani", color: (112, 80, 182),
+      desc: "Terraced highland cities built close to the stars they study. Every Iridani building doubles as an observatory.",
+      powers: [
+          (name: "Star Charts", desc: "Every standing building yields +1 Knowledge/min.",
+              effects: [Special("knowledge_from_buildings")]),
+          (
+              name: "Watchers on the Peaks",
+              desc: "All units +15 % sight; towers and forts +15 % range.",
+              effects: [
+                  UnitStat(units: All, stat: Sight, pct: 0.15),
+                  BuildingStat(buildings: Category(Defense), stat: Range, pct: 0.15),
+              ],
+          ),
+      ],
+      city_names: [
+          "Iridane", "Starfall Ridge", "Quellmar", "Cloudsteps", "Tiralca", "Ashpeak", "Moonterrace", "Halcarra",
+          "Vicunya", "Skylark Pass", "Orrumbe", "Solmara", "Condor Gate",
+      ],
+      leader_names: [
+          "Star-Reader Ayela", "High Seer Qorin", "Illari Sunward", "Tupar the Measurer", "Nayra Moonwatch",
+          "Kuntur Highspire",
+      ]),
+    (id: "orrowyn", name: "Orrowyn", adjective: "Orrowynish", color: (40, 92, 80),
+      desc: "Silent wardens of the deep woods who never miss. An Orrowynish archer is trained from the age of five.",
+      powers: [
+          (name: "Fletchers' Guild", desc: "Ranged infantry cost 15 % less.",
+              effects: [CostPct(target: Units(Class(RangedInfantry)), pct: -0.15)]),
+          (name: "Long Draw", desc: "Ranged infantry +10 % range.",
+              effects: [UnitStat(units: Class(RangedInfantry), stat: Range, pct: 0.1)]),
+      ],
+      city_names: [
+          "Orrowyn", "Fennwood", "Silverbough", "Greenhallow", "Larkspur", "Briarwatch", "Quiverwood", "Mistglade",
+          "Yewdale", "Sunfern", "Willowmere", "Hartsleap", "Bracken Hold",
+      ],
+      leader_names: [
+          "Lady Elarra Swiftarrow", "Lord Tamsin Greenwode", "Ivo Longdraw", "Maelis Fernsong", "Corran Yewhand",
+          "Wren Silverbough",
+      ]),
+    (id: "vey_tamar", name: "Vey Tamar", adjective: "Tamari", color: (104, 112, 56),
+      desc: "Stilt-villages scattered across a fog-bound marsh of healing springs. Outsiders sicken in the mire; the Tamari thrive in it.",
+      powers: [
+          (name: "Healing Waters", desc: "Units heal inside your borders; healing +25 %.",
+              effects: [Special("city_heal"), HealRate(pct: 0.25)]),
+          (name: "Marsh Wardens", desc: "Attrition inflicted +25 %, attrition taken -25 %.",
+              effects: [Attrition(pct: 0.25), AttritionResist(pct: 0.25)]),
+      ],
+      city_names: [
+          "Vey Tamar", "Stilthome", "Mirefen", "Reedwater", "Bogmoor", "Heronshade", "Lillowen", "Cypress Deep",
+          "Murkhaven", "Fogmere", "Sedgefield", "Mangrove Gate", "Eelbridge",
+      ],
+      leader_names: [
+          "Marsh-Mother Ysolt", "Tamar the Elder", "Corva Reedsinger", "Ilan Heronfoot", "Sabeth Mistweaver",
+          "Oren Bogwarden",
+      ]),
+    (id: "calvenor", name: "Calvenor", adjective: "Calvenese", color: (112, 112, 124),
+      desc: "Smoke-wreathed valleys of canals, pumps and clockwork. Calvenese engineers will build anything, anywhere, quickly.",
+      powers: [
+          (name: "Engineers' Corps", desc: "Builders work 25 % faster.", effects: [Special("fast_build")]),
+          (
+              name: "Production Lines",
+              desc: "Military units train 10 % faster; armored units cost 10 % less.",
+              effects: [TimePct(target: Units(Military), pct: -0.1), CostPct(target: Units(Armor(Armored)), pct: -0.1)],
+          ),
+          (name: "Fuel Prospectors", desc: "Fuel rate +20 %.", effects: [GatherRate(res: Fuel, pct: 0.2)]),
+      ],
+      city_names: [
+          "Calvenor", "Gearford", "Cogsmouth", "Brassmoor", "Ironwick", "Steamhollow", "Pistonbury", "Coalbridge",
+          "Rivetton", "Smokestack Ridge", "Boilerdale", "Copperton", "Kilnham",
+      ],
+      leader_names: [
+          "Chief Engineer Ada Brassington", "Magnus Gearwright", "Prudence Coalfield", "Silas Ironwick",
+          "Theodora Steam", "Augustin Rivet",
+      ]),
 ]

@@ -1,4 +1,42 @@
-// PLACEHOLDER content.
+// Sovereign Ages - governments (adopted at the Capitol; tiers unlock at Civic I/III/V).
 [
-    (id: "council", name: "Council of Elders", tier: 1, leader: "chief", effects: [PopCap(10)]),
+    (id: "council", name: "Council of Elders", tier: 1, leader: "chief",
+      desc: "Elders of every clan deliberate together; the young nation grows by learning.",
+      effects: [CostPct(target: Research, pct: -0.1), TimePct(target: Research, pct: -0.1), PopCap(5)]),
+    (id: "warhost", name: "The Warhost", tier: 1, leader: "warlord",
+      desc: "War bands sworn to a single war leader; the whole people is an army.",
+      effects: [UnitStat(units: Military, stat: Damage, pct: 0.05), TimePct(target: Units(Military), pct: -0.15), PopCap(5)]),
+    (id: "trade_league", name: "The Trade League", tier: 2, leader: "factor",
+      desc: "A league of merchant houses rules through ledgers and contracts.",
+      effects: [
+          CaravanIncome(pct: 0.25),
+          MarketBonus(pct: 0.2),
+          GatherCapPct(res: Gold, pct: 0.25),
+          Income(res: Gold, per_min: 30),
+      ]),
+    (id: "high_throne", name: "The High Throne", tier: 2, leader: "high_marshal",
+      desc: "An anointed monarch, sworn nobles and stone castles on every border.",
+      effects: [
+          BuildingStat(buildings: All, stat: Hp, pct: 0.15),
+          Attrition(pct: 0.5),
+          UnitStat(units: Armor(Cavalry), stat: Hp, pct: 0.1),
+          Influence(pct: 0.1),
+      ]),
+    (id: "assembly", name: "The People's Assembly", tier: 3, leader: "chancellor",
+      desc: "Elected delegates from every city; free citizens work and invent.",
+      effects: [
+          GatherRate(res: Food, pct: 0.08),
+          GatherRate(res: Timber, pct: 0.08),
+          GatherRate(res: Ore, pct: 0.08),
+          CostPct(target: Research, pct: -0.1),
+          PopCap(15),
+      ]),
+    (id: "directorate", name: "The Iron Directorate", tier: 3, leader: "iron_director",
+      desc: "A command state that turns every factory and farm toward the front.",
+      effects: [
+          UnitStat(units: Military, stat: Hp, pct: 0.1),
+          CostPct(target: Units(Military), pct: -0.1),
+          AttritionResist(pct: 0.3),
+          PopCap(10),
+      ]),
 ]
