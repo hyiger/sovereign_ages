@@ -1,5 +1,5 @@
 /target
-*.png
+/*.png
 !docs/*.png
 /dist
 /.claude/
