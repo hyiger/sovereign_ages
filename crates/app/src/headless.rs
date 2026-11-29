@@ -12,6 +12,8 @@ pub struct Headless {
     pub egui_ctx: egui::Context,
     pub w: u32,
     pub h: u32,
+    /// Extra input events injected into every frame (e.g. a pointer position for hover shots).
+    pub extra_events: Vec<egui::Event>,
     target: wgpu::Texture,
 }
 
@@ -31,15 +33,20 @@ impl Headless {
         });
         let egui_ctx = egui::Context::default();
         crate::ui::style::apply(&egui_ctx);
-        Headless { gpu, renderer, egui_ctx, w, h, target }
+        Headless { gpu, renderer, egui_ctx, w, h, extra_events: Vec::new(), target }
     }
 
     /// Render one frame of the client (scene + UI). egui needs a couple of
     /// passes to settle layout, so callers usually render 2-3 frames before capturing.
     pub fn frame(&mut self, client: &mut Client) {
         client.screen = glam::Vec2::new(self.w as f32, self.h as f32);
+        // egui works in points; with a UI zoom factor the same pixels hold fewer points
+        let ppp = self.egui_ctx.pixels_per_point().max(0.1);
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.w as f32, self.h as f32))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.w as f32 / ppp, self.h as f32 / ppp))),
+            events: self.extra_events.clone(),
+            // advance egui's clock so fade-in animations settle within a few frames
+            time: Some(self.egui_ctx.input(|i| i.time) + 0.5),
             ..Default::default()
         };
         let out = self.egui_ctx.run_pass(raw, |ctx| client.ui(ctx));

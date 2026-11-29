@@ -45,7 +45,7 @@ impl ApplicationHandler for App {
         if self.running.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("Sovereign Ages").with_inner_size(LogicalSize::new(1600.0, 960.0));
+        let attrs = Window::default_attributes().with_title("Sovereign Ages").with_inner_size(LogicalSize::new(1600.0, 960.0)).with_min_inner_size(LogicalSize::new(1024.0, 680.0));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let instance = Gpu::new_instance();
         let surface = instance.create_surface(window.clone()).expect("create surface");
