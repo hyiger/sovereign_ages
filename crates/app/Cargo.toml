@@ -1,0 +1,23 @@
+[package]
+name = "sovereign-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sovereign Ages — native game client (wgpu/Metal)"
+
+[[bin]]
+name = "sovereign-ages"
+path = "src/main.rs"
+
+[dependencies]
+sovereign-sim = { path = "../sim" }
+glam = { workspace = true }
+bytemuck = { workspace = true }
+rayon = { workspace = true }
+wgpu = "30"
+winit = "0.30"
+egui = { version = "0.37", features = ["default_fonts", "rayon"] }
+egui-wgpu = "0.37"
+egui-winit = "0.37"
+pollster = "1"
+png = "0.18"

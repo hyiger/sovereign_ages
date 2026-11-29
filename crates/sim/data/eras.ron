@@ -1,0 +1,10 @@
+[
+    (name: "Founding Era"),
+    (name: "Bronze Era", cost: (food: 120, timber: 120), time: 40),
+    (name: "Iron Era", cost: (food: 250, gold: 150), time: 50),
+    (name: "Feudal Era", cost: (food: 400, gold: 250, knowledge: 100), time: 60),
+    (name: "Renaissance Era", cost: (food: 600, gold: 400, knowledge: 200), time: 70),
+    (name: "Steam Era", cost: (food: 800, gold: 600, knowledge: 300), time: 80),
+    (name: "Machine Era", cost: (food: 1000, gold: 800, knowledge: 450), time: 90),
+    (name: "Digital Era", cost: (food: 1300, gold: 1000, knowledge: 600), time: 100),
+]

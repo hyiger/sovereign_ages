@@ -1,0 +1,14 @@
+[
+    (id: "city", name: "City Center", category: City, era: 0, cost: (timber: 200, ore: 100), build_time: 60,
+     hp: 2000, armor: 0.3, footprint: (4, 4), sight: 12, influence: 14, garrison: 10,
+     attack: (damage: 6, range: 8, cooldown: 2.0, projectile_speed: 18, targets: (land: true, water: true)),
+     trains: ["worker"], advances_era: true, is_city: true,
+     placement: (min_city_distance: 20)),
+    (id: "farm", name: "Farm", category: Economy, era: 0, cost: (timber: 40), build_time: 15, hp: 300,
+     footprint: (3, 3), sight: 3,
+     gather: (resource: Food, max_workers: 5, work_radius: 1.5),
+     placement: (own_territory: true, near_city: 9, max_per_city: 5)),
+    (id: "barracks", name: "Barracks", category: Military, era: 0, cost: (timber: 120), build_time: 30, hp: 1200,
+     footprint: (3, 3), sight: 6, trains: ["spear"], researches: ["drill"],
+     placement: (own_territory: true)),
+]

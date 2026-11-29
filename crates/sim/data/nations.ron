@@ -1,0 +1,5 @@
+[
+    (id: "testland", name: "Testland", adjective: "Testlandic", color: (40, 110, 220),
+     powers: [(name: "Thrift", desc: "Buildings cost less.", effects: [CostPct(target: Buildings(All), pct: -0.1)])],
+     city_names: ["Alpha", "Beta"]),
+]

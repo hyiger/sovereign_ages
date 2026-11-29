@@ -1,0 +1,4 @@
+[
+    (id: "drill", name: "Drill", building: "barracks", era: 0, cost: (food: 100, gold: 50), time: 30,
+     effects: [UnitStat(units: Military, stat: Hp, pct: 0.1)]),
+]

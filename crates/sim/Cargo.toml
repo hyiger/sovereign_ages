@@ -1,0 +1,12 @@
+[package]
+name = "sovereign-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic simulation core for Sovereign Ages"
+
+[dependencies]
+serde = { workspace = true }
+ron = { workspace = true }
+rayon = { workspace = true }
+glam = { workspace = true }

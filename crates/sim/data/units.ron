@@ -1,0 +1,24 @@
+(
+    lines: [
+        (id: "worker", name: "Worker", class: Worker),
+        (id: "spear", name: "Spearmen", class: HeavyInfantry),
+        (id: "leader", name: "Leader", class: Leader),
+    ],
+    units: [
+        (id: "worker", name: "Worker", line: "worker", era: 0, class: Worker, armor_class: Civilian,
+         cost: (food: 50), train_time: 15, pop: 1, hp: 40, speed: 2.2, sight: 7, radius: 0.3,
+         attack: (damage: 2, range: 0.6, cooldown: 1.5, targets: (land: true)),
+         gather_rate: 0.5, build_rate: 1.0),
+        (id: "spearman", name: "Spearman", line: "spear", era: 0, class: HeavyInfantry, armor_class: Infantry,
+         cost: (food: 40, timber: 25), train_time: 18, pop: 1, hp: 80, armor: 0.1, speed: 2.0, sight: 7, radius: 0.35,
+         attack: (damage: 8, range: 0.6, cooldown: 1.4, targets: (land: true, buildings: true), bonus_vs: [(Cavalry, 2.0)]),
+         abilities: [Capture]),
+        (id: "pikeman", name: "Pikeman", line: "spear", era: 2, class: HeavyInfantry, armor_class: Infantry,
+         cost: (food: 50, timber: 30), train_time: 18, pop: 1, hp: 110, armor: 0.15, speed: 2.0, sight: 7, radius: 0.35,
+         attack: (damage: 11, range: 0.6, cooldown: 1.4, targets: (land: true, buildings: true), bonus_vs: [(Cavalry, 2.0)]),
+         abilities: [Capture]),
+        (id: "chief", name: "Chief", line: "leader", era: 0, class: Leader, armor_class: Infantry,
+         cost: (), train_time: 1, pop: 0, hp: 300, speed: 2.4, sight: 9, radius: 0.4,
+         abilities: [Rally(radius: 8, damage_pct: 0.2, duration: 20, cooldown: 90)]),
+    ],
+)
