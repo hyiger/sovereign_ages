@@ -1,4 +1,24 @@
-// PLACEHOLDER content.
+// Sovereign Ages - rare resources, indexed by DepositKind::Rare(i) in this order.
+// Effects apply while at least one caravan works the rare.
 [
-    (id: "amber", name: "Amber", desc: "Prized resin.", gold_per_min: 20, effects: [GatherRate(res: Timber, pct: 0.05)]),
+    (id: "amber", name: "Amber", gold_per_min: 20, desc: "Fossil resin prized by carvers and healers.",
+      effects: [GatherRate(res: Timber, pct: 0.08), HealRate(pct: 0.1)]),
+    (id: "silk", name: "Silk", gold_per_min: 25, desc: "Shimmering cloth from moth farms; the oldest luxury trade.",
+      effects: [CaravanIncome(pct: 0.15)]),
+    (id: "incense", name: "Incense", gold_per_min: 20, desc: "Fragrant resin burned in every temple.",
+      effects: [HealRate(pct: 0.2), Influence(pct: 0.05)]),
+    (id: "salt", name: "Salt", gold_per_min: 18, desc: "Preserves food for long winters and long campaigns.",
+      effects: [GatherRate(res: Food, pct: 0.05), AttritionResist(pct: 0.1)]),
+    (id: "jade", name: "Jade", gold_per_min: 25, desc: "Green stone of kings, carved into seals and monuments.",
+      effects: [
+          CostPct(target: Buildings(Category(Wonder)), pct: -0.1),
+          BuildingStat(buildings: Category(Wonder), stat: Hp, pct: 0.1),
+      ]),
+    (id: "obsidian", name: "Obsidian", gold_per_min: 20, desc: "Volcanic glass that takes a razor edge.",
+      effects: [UnitStat(units: Armor(Infantry), stat: Damage, pct: 0.05)]),
+    (id: "wild_horses", name: "Wild Horses", gold_per_min: 15,
+      desc: "Free-running herds ready to be broken to the saddle.",
+      effects: [CostPct(target: Units(Armor(Cavalry)), pct: -0.1)]),
+    (id: "spices", name: "Spices", gold_per_min: 30, desc: "Peppers and barks worth their weight in gold.",
+      effects: [MarketBonus(pct: 0.15)]),
 ]
