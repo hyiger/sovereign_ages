@@ -1,6 +1,7 @@
 //! Entities (units and buildings) and their per-kind state.
 
 use crate::ids::*;
+use crate::res::Res;
 use glam::{IVec2, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -114,6 +115,9 @@ pub struct BuildingState {
     /// Construction progress 0..1.
     pub build_progress: f32,
     pub queue: VecDeque<ProdItem>,
+    /// Resources paid for each queued item, parallel to `queue` (refunded in full on cancel).
+    #[serde(default)]
+    pub queue_paid: VecDeque<Res>,
     /// Progress of the front queue item, in seconds of work done.
     pub prod_progress: f32,
     /// Resources already paid for the front item (refunded on cancel).
