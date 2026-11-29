@@ -10,8 +10,8 @@ use sovereign_sim::prelude::*;
 use sovereign_sim::systems::fog::{EXPLORED, VISIBLE};
 use wgpu::util::DeviceExt;
 
-/// Height of the water surface (world units).
-pub const WATER_LEVEL: f32 = 0.0;
+/// Height of the water surface (world units); shared with entity placement.
+pub use crate::camera::WATER_LEVEL;
 /// Depth of the board skirt below sea level.
 const SKIRT_DEPTH: f32 = -3.0;
 

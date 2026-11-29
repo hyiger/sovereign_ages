@@ -4,15 +4,15 @@
 //! (model, chunk) so a rectangle of chunks is one contiguous range per row.
 
 use super::models::{Instance, ModelId, ModelLib, MODE_FOLIAGE, MODE_GLINT};
-use super::util::{hash2, hashf, srgb};
+use super::util::{hash2, hashf, srgb, DynBuffer};
 use glam::{Vec2, Vec3};
 use sovereign_sim::prelude::*;
-use wgpu::util::DeviceExt;
 
 pub const CHUNK: i32 = 16;
 
 pub struct Decor {
-    buf: Option<wgpu::Buffer>,
+    buf: DynBuffer,
+    count: u32,
     /// Per drawn model: (model, start offset per chunk + final end).
     index: Vec<(ModelId, Vec<u32>)>,
     cw: i32,
@@ -24,7 +24,23 @@ pub struct Decor {
 const RARE_COLORS: [u32; 8] = [0xf0a830, 0x3ad08a, 0xe0304a, 0x3a7ae8, 0xa64ae0, 0xf0e050, 0xf4f0ff, 0x30d8e0];
 
 impl Decor {
-    pub fn new(device: &wgpu::Device, map: &Map, lib: &ModelLib) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, map: &Map, lib: &ModelLib) -> Self {
+        let mut d = Decor {
+            buf: DynBuffer::new(device, "decor-instances", wgpu::BufferUsages::VERTEX, 64 * 1024),
+            count: 0,
+            index: Vec::new(),
+            cw: 0,
+            ch: 0,
+            fish: Vec::new(),
+            version: 0,
+        };
+        d.rebuild(device, queue, map, lib);
+        d
+    }
+
+    /// Recompute all decoration instances (e.g. after buildings covered or uncovered deposits).
+    /// The GPU buffer is reused and only grows.
+    pub fn rebuild(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, map: &Map, lib: &ModelLib) {
         let cw = (map.w as i32 + CHUNK - 1) / CHUNK;
         let ch = (map.h as i32 + CHUNK - 1) / CHUNK;
         let nchunks = (cw * ch) as usize;
@@ -137,14 +153,13 @@ impl Decor {
             starts.push(all.len() as u32);
             index.push((models[slot], starts));
         }
-        let buf = (!all.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("decor-instances"),
-                contents: bytemuck::cast_slice(&all),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
-        Decor { buf, index, cw, ch, fish, version: map.passability_version }
+        self.buf.write(device, queue, bytemuck::cast_slice(&all));
+        self.count = all.len() as u32;
+        self.index = index;
+        self.cw = cw;
+        self.ch = ch;
+        self.fish = fish;
+        self.version = map.passability_version;
     }
 
     /// Chunk rectangle (inclusive) covering a ground-space box.
@@ -159,9 +174,11 @@ impl Decor {
     /// Issue draws for every decoration in chunks overlapping the ground box (`lo`, `hi`).
     /// The caller has set the pipeline, bind group, and model vertex/index buffers (slot 0).
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, lib: &ModelLib, lo: Vec2, hi: Vec2) {
-        let Some(buf) = &self.buf else { return };
+        if self.count == 0 {
+            return;
+        }
         let Some((cx0, cy0, cx1, cy1)) = self.chunk_rect(lo - Vec2::splat(2.0), hi + Vec2::splat(2.0)) else { return };
-        pass.set_vertex_buffer(1, buf.slice(..));
+        pass.set_vertex_buffer(1, self.buf.buf.slice(..));
         for (model, starts) in &self.index {
             let info = lib.info(*model);
             for cy in cy0..=cy1 {

@@ -235,7 +235,14 @@ fn observatory(b: &mut MeshBuilder) {
     b.dome(v3(0.0, 2.04, 0.0), 1.4, 1.35, 16);
     b.c(BLACK);
     b.with(t(0.0, 2.04, 0.0) * ry(0.5), |b| {
-        b.face_out(&[v3(0.0, 1.36, -0.18), v3(0.0, 1.36, 0.18), v3(1.0, 0.95, 0.18), v3(1.0, 0.95, -0.18)], v3(0.0, 0.0, 0.0));
+        // opening slit: a dark strip hugging the dome from the crown down its front
+        let arc = |a: f32| v3(a.cos() * 1.43, a.sin() * 1.38, 0.0);
+        let steps = 6;
+        for k in 0..steps {
+            let a0 = FRAC_PI_2 - k as f32 / steps as f32 * 1.0;
+            let a1 = FRAC_PI_2 - (k + 1) as f32 / steps as f32 * 1.0;
+            b.bar(arc(a0), arc(a1), 0.34, 0.03);
+        }
         b.c(BRONZE);
         b.rod(v3(0.2, 0.9, 0.0), v3(1.3, 1.6, 0.0), 0.14, 0.11, 8);
         b.c(GOLD);

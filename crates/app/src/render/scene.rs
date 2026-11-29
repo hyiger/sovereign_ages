@@ -563,9 +563,6 @@ impl SceneBuilder {
         };
         let mut inst = Instance::new(p, yaw, 1.0, Vec3::ONE);
         inst.xf[2] = pitch;
-        if pr.fx == AttackFx::Shell {
-            inst.params[3] = MODE_NORMAL;
-        }
         self.opaque[lib.must(key) as usize].push(inst);
         if pr.fx == AttackFx::Rocket {
             let back = Vec3::new(-dir2.x, -dydf / total, -dir2.y).normalize_or_zero();

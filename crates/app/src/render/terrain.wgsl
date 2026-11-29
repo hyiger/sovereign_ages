@@ -135,7 +135,7 @@ fn fs_water(i: WOut) -> @location(0) vec4<f32> {
     let v = normalize(g.eye.xyz - i.world);
     let l = g.light_dir.xyz;
 
-    let shallow = vec3<f32>(0.10, 0.42, 0.45);
+    let shallow = vec3<f32>(0.07, 0.34, 0.40);
     let deep = vec3<f32>(0.015, 0.09, 0.20);
     var water = mix(shallow, deep, smoothstep(0.05, 1.1, depth));
     if (outside) {
@@ -161,7 +161,7 @@ fn fs_water(i: WOut) -> @location(0) vec4<f32> {
         col = mix(col, vec3<f32>(0.85, 0.92, 0.95), foam * 0.85);
     }
 
-    var alpha = clamp(mix(0.35, 0.93, smoothstep(0.0, 1.3, depth)) + fres * 0.25 + foam * 0.6, 0.0, 1.0);
+    var alpha = clamp(mix(0.5, 1.0, smoothstep(0.0, 1.0, depth)) + fres * 0.25 + foam * 0.6, 0.0, 1.0);
     // fade in at the waterline to hide the hard intersection
     alpha *= smoothstep(-0.02, 0.05, depth);
     if (outside) {

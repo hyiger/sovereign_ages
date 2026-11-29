@@ -153,19 +153,19 @@ fn fs_overlay(i: OOut) -> @location(0) vec4<f32> {
         }
         a *= shape;
         col *= 0.8 + 0.3 * max(g.light_dir.y, 0.0);
-        a *= clamp(fog_vis(i.world.xz) * 1.5 - 0.5, 0.0, 1.0);
+        a *= smoothstep(0.55, 0.95, fog_vis(i.world.xz));
     } else if (kind == K_GLOW) {
         let r = length(uv);
         let core = pow(clamp(1.0 - r, 0.0, 1.0), 2.0);
         a *= core;
         additive = 0.6;
-        a *= clamp(fog_vis(i.world.xz) * 1.5 - 0.5, 0.0, 1.0);
+        a *= smoothstep(0.55, 0.95, fog_vis(i.world.xz));
     } else if (kind == K_STREAK) {
         let fx = 1.0 - abs(uv.y);
         let fl = smoothstep(-1.0, 0.6, uv.x);
         a *= pow(clamp(fx, 0.0, 1.0), 1.5) * fl;
         additive = 0.7;
-        a *= clamp(fog_vis(i.world.xz) * 1.5 - 0.5, 0.0, 1.0);
+        a *= smoothstep(0.55, 0.95, fog_vis(i.world.xz));
     }
 
     a = clamp(a, 0.0, 1.0);

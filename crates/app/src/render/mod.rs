@@ -89,6 +89,8 @@ struct WorldRes {
     key: (u64, u32, u32, u64, usize),
     terrain: TerrainRenderer,
     decor: decor::Decor,
+    /// Real time of the last decoration rebuild (rebuilds are throttled).
+    decor_time: f32,
     bind_group: wgpu::BindGroup,
 }
 
@@ -230,18 +232,20 @@ impl Renderer {
     }
 
     /// (Re)build world-dependent GPU resources when a new match starts or the map changes.
-    fn ensure_world(&mut self, gpu: &Gpu, world: &World) {
+    fn ensure_world(&mut self, gpu: &Gpu, world: &World, now: f32) {
         let key = (world.setup.seed, world.map.w, world.map.h, world.setup.map_kind as u64, world.map.tiles.as_ptr() as usize);
         let rebuild = self.world.as_ref().is_none_or(|w| w.key != key);
         if rebuild {
             let terrain = TerrainRenderer::new(&gpu.device, &gpu.queue, &world.map);
-            let decor = decor::Decor::new(&gpu.device, &world.map, &self.models);
+            let decor = decor::Decor::new(&gpu.device, &gpu.queue, &world.map, &self.models);
             let bind_group = self.make_bind_group(&gpu.device, &terrain);
-            self.world = Some(WorldRes { key, terrain, decor, bind_group });
+            self.world = Some(WorldRes { key, terrain, decor, decor_time: now, bind_group });
         } else if let Some(w) = self.world.as_mut() {
             // buildings placed/destroyed: re-cull deposits under footprints
-            if w.decor.version != world.map.passability_version {
-                w.decor = decor::Decor::new(&gpu.device, &world.map, &self.models);
+            // (throttled: at most once a second, the buffer is reused)
+            if w.decor.version != world.map.passability_version && (now - w.decor_time).abs() >= 1.0 {
+                w.decor.rebuild(&gpu.device, &gpu.queue, &world.map, &self.models);
+                w.decor_time = now;
             }
         }
     }
@@ -268,7 +272,7 @@ impl Renderer {
         let mut views: Option<(Vec2, Vec2, Vec2, Vec2)> = None;
 
         if let Some(sp) = &scene {
-            self.ensure_world(gpu, sp.world);
+            self.ensure_world(gpu, sp.world, sp.real_time);
             self.models.sync_defs(sp.defs);
             let wr = self.world.as_mut().unwrap();
             wr.terrain.sync(&gpu.queue, sp.world, sp.viewer);
