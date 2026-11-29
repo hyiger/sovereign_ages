@@ -272,9 +272,13 @@ impl Client {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
-        if (self.settings.ui_scale - self.applied_scale).abs() > 1e-3 {
-            ctx.set_zoom_factor(self.settings.ui_scale);
-            self.applied_scale = self.settings.ui_scale;
+        // UI scale from settings, limited so the HUD (~1000×640 points) always fits the window
+        let native = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.25);
+        let fit = (self.screen.x / native / 1000.0).min(self.screen.y / native / 640.0);
+        let zoom = self.settings.ui_scale.min(fit).max(0.5);
+        if (zoom - self.applied_scale).abs() > 1e-3 {
+            ctx.set_zoom_factor(zoom);
+            self.applied_scale = zoom;
         }
         // Overlay windows first: they consume Escape before the screens see it.
         if self.settings_open && settings::window(ctx, &mut self.settings) {

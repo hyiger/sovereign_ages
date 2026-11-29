@@ -35,6 +35,9 @@ pub fn apply(ctx: &egui::Context) {
     }
     ctx.set_fonts(fonts);
     ctx.set_theme(egui::Theme::Dark);
+    // egui's browser-style Cmd/Ctrl +/-/0 zoom would swallow Cmd+0 (a control group) and
+    // fight the UI-scale setting, which owns the zoom factor.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.all_styles_mut(|style| {
         use egui::{FontFamily::Proportional, TextStyle};
         style.text_styles = [

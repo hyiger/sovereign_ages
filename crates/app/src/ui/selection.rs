@@ -201,8 +201,10 @@ fn single(ui: &mut Ui, s: &mut Session, defs: &Defs, id: EntityId) {
                     ui.label(RichText::new(sub).color(pal::TEXT_DIM).size(12.0));
                     ui.label(RichText::new(owner).color(oc).size(12.0));
                     ui.add_space(2.0);
+                    // worker and garrison counts of rival buildings are hidden information
+                    let friendly = w.is_friendly(s.viewer, e.owner);
                     ui.horizontal_wrapped(|ui| {
-                        if let Some(g) = &bd.gather {
+                        if let Some(g) = bd.gather.as_ref().filter(|_| friendly) {
                             if g.max_workers > 0 {
                                 if let Some(r) = g.resource {
                                     style::res_icon(ui, r, 16.0);
@@ -212,7 +214,7 @@ fn single(ui: &mut Ui, s: &mut Session, defs: &Defs, id: EntityId) {
                             }
                         }
                         let gcap = w.building_type_stat(defs, e.owner, bt, BuildingStat::Garrison);
-                        if gcap >= 1.0 {
+                        if gcap >= 1.0 && friendly {
                             ui.label(format!("Garrison {}/{:.0}", bs.garrison.len(), gcap)).on_hover_text("Alt + right-click with units selected to garrison. Garrisoned units add arrows.");
                             ui.add_space(6.0);
                         }

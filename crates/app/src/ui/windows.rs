@@ -50,7 +50,7 @@ fn tech_state(defs: &Defs, w: &World, viewer: PlayerId, t: TechId) -> TechState 
     } else if p.researching.get(t.idx()).copied().unwrap_or(false) {
         TechState::Researching
     } else if td.era > p.era {
-        TechState::Locked(format!("{}", defs.eras.get(td.era as usize).map_or("later era", |e| e.name.as_str())))
+        TechState::Locked(defs.eras.get(td.era as usize).map_or("later era", |e| e.name.as_str()).to_string())
     } else if let Some(r) = defs.tech_requires[t.idx()].iter().find(|r| !p.has_tech(**r)) {
         TechState::Locked(format!("needs {}", defs.tech(*r).name))
     } else {
@@ -68,7 +68,7 @@ fn tech_overview(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut b
         .collapsible(false)
         .default_size([700.0, 480.0])
         .max_width(760.0)
-        .max_height(ctx.content_rect().height() - 300.0)
+        .max_height((ctx.content_rect().height() - 300.0).max(220.0))
         .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 56.0))
         .show(ctx, |ui| {
             // eras strip
@@ -196,8 +196,13 @@ fn scores(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut bool) {
                     ui.label(defs.eras.get(p.era as usize).map_or("?", |e| e.name.as_str()));
                     ui.label(RichText::new(format!("{:.0}", p.score)).strong());
                     ui.label(format!("{:.0}%", p.territory_frac * 100.0));
-                    let mil = w.owned(p.id).filter(|e| crate::input::is_military(defs, e)).count();
-                    ui.label(mil.to_string());
+                    // army sizes of rivals are hidden information
+                    if w.is_friendly(s.viewer, p.id) || w.player(s.viewer).is_ai() {
+                        let mil = w.owned(p.id).filter(|e| crate::input::is_military(defs, e)).count();
+                        ui.label(mil.to_string());
+                    } else {
+                        ui.label(RichText::new("?").color(pal::TEXT_FAINT)).on_hover_text("Enemy army size is unknown");
+                    }
                     let status = if !p.alive {
                         RichText::new("Eliminated").color(pal::RED)
                     } else {
@@ -246,41 +251,46 @@ fn government(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut bool
             .show(ctx, |ui| {
                 ui.label(RichText::new("Adopting a government replaces the current one and grants its leader. Civic research unlocks higher tiers.").color(pal::TEXT_DIM));
                 ui.add_space(4.0);
-                for tier in 1..=max_tier.max(1) {
-                    let unlocked = tier <= p.mods.gov_tier;
-                    style::heading(ui, &format!("Tier {}{}", style::roman(tier), if unlocked { "" } else { "  — locked" }));
-                    ui.horizontal_top(|ui| {
-                        for (gi, g) in defs.governments.iter().enumerate().filter(|(_, g)| g.tier == tier) {
-                            let gid = GovernmentId(gi as u16);
-                            let current = p.government == Some(gid);
-                            style::inset_frame().show(ui, |ui| {
-                                ui.set_width(250.0);
-                                ui.label(RichText::new(&g.name).size(16.0).color(if unlocked { pal::GOLD } else { pal::TEXT_DIM }));
-                                if !g.desc.is_empty() {
-                                    ui.label(RichText::new(&g.desc).color(pal::TEXT));
-                                }
-                                for e in &g.effects {
-                                    ui.label(RichText::new(format!("• {}", describe::effect(defs, e))).color(pal::GREEN));
-                                }
-                                if let Some(u) = defs.unit_id(&g.leader) {
-                                    let ud = defs.unit(u);
-                                    ui.label(RichText::new(format!("Leader: {}", ud.name)).color(pal::BRONZE));
-                                    for a in &ud.abilities {
-                                        let (n, d, _) = describe::ability(a);
-                                        ui.label(RichText::new(format!("{n}: {d}")).small().color(pal::TEXT_DIM));
-                                    }
-                                }
-                                ui.add_space(4.0);
-                                let label = if current { "Current government" } else { "Adopt" };
-                                let btn = ui.add_enabled(unlocked && !current, egui::Button::new(label));
-                                let btn = if unlocked { btn } else { btn.on_disabled_hover_text(format!("Requires Civic research (tier {tier})")) };
-                                if btn.clicked() {
-                                    choose = Some(gid);
-                                }
-                            });
-                        }
-                    });
-                }
+                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 170.0).max(200.0)).show(ui, |ui| {
+                    for tier in 1..=max_tier.max(1) {
+                        let unlocked = tier <= p.mods.gov_tier;
+                        style::heading(ui, &format!("Tier {}{}", style::roman(tier), if unlocked { "" } else { "  — locked" }));
+                        ui.horizontal_top(|ui| {
+                            for (gi, g) in defs.governments.iter().enumerate().filter(|(_, g)| g.tier == tier) {
+                                let gid = GovernmentId(gi as u16);
+                                let current = p.government == Some(gid);
+                                style::inset_frame().show(ui, |ui| {
+                                    // the cards sit in a horizontal row; their contents stack vertically
+                                    ui.vertical(|ui| {
+                                        ui.set_width(250.0);
+                                        ui.label(RichText::new(&g.name).size(16.0).color(if unlocked { pal::GOLD } else { pal::TEXT_DIM }));
+                                        if !g.desc.is_empty() {
+                                            ui.label(RichText::new(&g.desc).color(pal::TEXT));
+                                        }
+                                        for e in &g.effects {
+                                            ui.label(RichText::new(format!("• {}", describe::effect(defs, e))).color(pal::GREEN));
+                                        }
+                                        if let Some(u) = defs.unit_id(&g.leader) {
+                                            let ud = defs.unit(u);
+                                            ui.label(RichText::new(format!("Leader: {}", ud.name)).color(pal::BRONZE));
+                                            for a in &ud.abilities {
+                                                let (n, d, _) = describe::ability(a);
+                                                ui.label(RichText::new(format!("{n}: {d}")).small().color(pal::TEXT_DIM));
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                        let label = if current { "Current government" } else { "Adopt" };
+                                        let btn = ui.add_enabled(unlocked && !current, egui::Button::new(label));
+                                        let btn = if unlocked { btn } else { btn.on_disabled_hover_text(format!("Requires Civic research (tier {tier})")) };
+                                        if btn.clicked() {
+                                            choose = Some(gid);
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                    }
+                });
             });
     }
     if let Some(g) = choose {

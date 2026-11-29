@@ -8,7 +8,8 @@
 //!
 //! Scenes: game (default: a running match), menu, setup, settings, campaign,
 //! hud (workers selected), city (city centre selected), army (mixed army
-//! selected), pause, tech, scores, postgame, place (building placement).
+//! selected), pause, tech, scores, gov (government dialog), market, postgame,
+//! place (building placement; pair with --mouse to see the cursor hint).
 
 mod app;
 mod camera;
@@ -103,7 +104,7 @@ fn scripted_match_state(client: &mut client::Client, scene: &str) {
     let workers: Vec<EntityId> = w.owned(viewer).filter(|e| e.unit_type().is_some_and(|u| defs.unit(u).class == UnitClass::Worker)).map(|e| e.id).collect();
     let now = 0.0;
     match scene {
-        "hud" | "place" | "pause" | "tech" | "scores" => {
+        "hud" | "place" | "pause" | "tech" | "scores" | "gov" | "market" => {
             s.selection = workers;
             s.hud.note("Research complete: Martial I", ui::hud::NoteKind::Good, None, now);
             s.hud.note("Farm completed", ui::hud::NoteKind::Info, Some(city_pos), now);
@@ -117,6 +118,8 @@ fn scripted_match_state(client: &mut client::Client, scene: &str) {
             s.menu_open = scene == "pause";
             s.hud.show_tech = scene == "tech";
             s.hud.show_scores = scene == "scores";
+            s.hud.gov_dialog = scene == "gov";
+            s.hud.market_open = scene == "market";
         }
         "city" => {
             if let Some(c) = city {
@@ -191,7 +194,7 @@ fn main() {
         if let Some((x, y)) = args.mouse {
             h.extra_events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
         }
-        for _ in 0..4 {
+        for _ in 0..8 {
             h.frame(&mut client);
             // a pointer event once; egui keeps the position (hover tooltips need a still pointer)
             h.extra_events.clear();

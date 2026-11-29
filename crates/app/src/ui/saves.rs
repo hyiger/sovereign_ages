@@ -35,7 +35,7 @@ pub fn list() -> Vec<SaveEntry> {
             }
         })
         .collect();
-    v.sort_by(|a, b| b.modified.cmp(&a.modified));
+    v.sort_by_key(|e| std::cmp::Reverse(e.modified));
     v
 }
 

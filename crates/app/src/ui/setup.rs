@@ -141,7 +141,7 @@ impl SetupScreen {
         let r = ctx.content_rect();
         let width = (r.width() - 40.0).clamp(760.0, 1160.0);
         egui::Area::new(Id::unique("setup-screen")).order(Order::Middle).pivot(Align2::CENTER_TOP).fixed_pos(Pos2::new(r.center().x, r.top() + 20.0)).show(ctx, |ui| {
-            egui::Frame::new().fill(Color32::from_rgba_premultiplied(24, 20, 15, 250)).stroke(Stroke::new(1.0, pal::BRONZE_DIM)).corner_radius(8).inner_margin(20).show(ui, |ui| {
+            egui::Frame::new().fill(Color32::from_rgb(24, 20, 15)).stroke(Stroke::new(1.0, pal::BRONZE_DIM)).corner_radius(8).inner_margin(20).show(ui, |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("New Skirmish").size(26.0).color(pal::GOLD));
@@ -289,10 +289,8 @@ impl SetupScreen {
                 }
             }
             if ui.button("Two teams").on_hover_text("Split open slots into two alternating teams").clicked() {
-                let mut k = 0;
-                for s in self.slots.iter_mut().filter(|s| s.kind != SlotKind::Closed) {
-                    s.team = k % 2;
-                    k += 1;
+                for (k, s) in self.slots.iter_mut().filter(|s| s.kind != SlotKind::Closed).enumerate() {
+                    s.team = (k % 2) as u8;
                 }
             }
             if ui.button("Me vs. all").on_hover_text("All computer players allied against you").clicked() {

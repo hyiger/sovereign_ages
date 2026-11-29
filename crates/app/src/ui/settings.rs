@@ -21,6 +21,9 @@ pub struct Settings {
     pub pan_speed: f32,
     /// W/A/S/D pan the camera (A and S act as commands while units are selected).
     pub wasd_pan: bool,
+    /// Trackpad two-finger scrolling pans the camera (pinch zooms); when off it zooms.
+    /// Mouse wheels always zoom.
+    pub trackpad_pan: bool,
     /// Game speed a new match starts at.
     pub default_speed: f32,
     pub show_fps: bool,
@@ -28,7 +31,16 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { ui_scale: 1.0, edge_scroll: true, edge_scroll_speed: 1.0, pan_speed: 1.0, wasd_pan: true, default_speed: 1.0, show_fps: false }
+        Settings {
+            ui_scale: 1.0,
+            edge_scroll: true,
+            edge_scroll_speed: 1.0,
+            pan_speed: 1.0,
+            wasd_pan: true,
+            trackpad_pan: true,
+            default_speed: 1.0,
+            show_fps: false,
+        }
     }
 }
 
@@ -96,6 +108,9 @@ impl Settings {
 
 pub const SPEEDS: [f32; 4] = [0.5, 1.0, 1.5, 2.0];
 
+/// Width of the label column in the settings window (keeps the sections aligned).
+const LABEL_W: f32 = 150.0;
+
 pub fn speed_name(s: f32) -> &'static str {
     match s {
         x if x <= 0.5 => "Slow",
@@ -118,18 +133,24 @@ pub fn window(ctx: &egui::Context, s: &mut Settings) -> bool {
         .min_width(380.0)
         .show(ctx, |ui| {
             style::heading(ui, "Interface");
-            egui::Grid::new("settings-ui").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            egui::Grid::new("settings-ui").num_columns(2).min_col_width(LABEL_W).spacing([16.0, 8.0]).show(ui, |ui| {
                 ui.label("UI scale");
                 ui.add(egui::Slider::new(&mut s.ui_scale, 0.75..=2.0).step_by(0.05).fixed_decimals(2).suffix("×"))
                     .on_hover_text("Scale of all menus and the HUD. Retina scaling is applied automatically on top.");
                 ui.end_row();
+                let effective = ctx.zoom_factor();
+                if effective + 0.01 < s.ui_scale {
+                    ui.label("");
+                    ui.label(RichText::new(format!("Limited to {effective:.2}× so the HUD fits this window")).small().color(pal::AMBER));
+                    ui.end_row();
+                }
                 ui.label("Show FPS");
                 ui.checkbox(&mut s.show_fps, "").on_hover_text("Frame rate counter in the top bar.");
                 ui.end_row();
             });
             ui.add_space(6.0);
             style::heading(ui, "Camera");
-            egui::Grid::new("settings-cam").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            egui::Grid::new("settings-cam").num_columns(2).min_col_width(LABEL_W).spacing([16.0, 8.0]).show(ui, |ui| {
                 ui.label("Edge scrolling");
                 ui.checkbox(&mut s.edge_scroll, "").on_hover_text("Pan the camera when the pointer touches the window edge.");
                 ui.end_row();
@@ -143,10 +164,15 @@ pub fn window(ctx: &egui::Context, s: &mut Settings) -> bool {
                 ui.checkbox(&mut s.wasd_pan, "")
                     .on_hover_text("W/A/S/D pan the camera. While units are selected, A is attack-move and S is stop; arrow keys always pan.");
                 ui.end_row();
+                ui.label("Trackpad scroll pans");
+                ui.checkbox(&mut s.trackpad_pan, "").on_hover_text(
+                    "Two-finger scrolling on a trackpad drags the map and pinching zooms.\nTurn off to zoom with two-finger scrolling instead (e.g. with a Magic Mouse). Mouse wheels always zoom.",
+                );
+                ui.end_row();
             });
             ui.add_space(6.0);
             style::heading(ui, "Game");
-            egui::Grid::new("settings-game").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            egui::Grid::new("settings-game").num_columns(2).min_col_width(LABEL_W).spacing([16.0, 8.0]).show(ui, |ui| {
                 ui.label("Default game speed");
                 egui::ComboBox::from_id_salt("default-speed").selected_text(format!("{} ({}×)", speed_name(s.default_speed), s.default_speed)).show_ui(ui, |ui| {
                     for v in SPEEDS {

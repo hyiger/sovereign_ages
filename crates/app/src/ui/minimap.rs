@@ -15,7 +15,6 @@ pub struct Minimap {
     tex: Option<egui::TextureHandle>,
     base: Vec<[u8; 3]>,
     base_key: (u32, u32, u64, u64),
-    pixels: Vec<Color32>,
     last_refresh: f64,
     tex_versions: (u64, u64),
     /// (sim pos, colour, half-size in tiles, is building)
@@ -74,7 +73,8 @@ impl Minimap {
         if self.tex.is_none() || versions != self.tex_versions {
             self.tex_versions = versions;
             let n = (mw * mh) as usize;
-            self.pixels.resize(n, Color32::BLACK);
+            // built fresh: the texture manager takes ownership of the image
+            let mut pixels = vec![Color32::BLACK; n];
             let fog = w.fog.vis.get(viewer as usize);
             let terr = &w.territory.owner;
             let pcol: Vec<[f32; 3]> = w.players.iter().map(|p| [p.color.0 as f32, p.color.1 as f32, p.color.2 as f32]).collect();
@@ -102,12 +102,14 @@ impl Minimap {
                             _ => {}
                         }
                     }
-                    self.pixels[i] = Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8);
+                    pixels[i] = Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8);
                 }
             }
-            let img = egui::ColorImage::new([mw as usize, mh as usize], self.pixels.clone());
+            let img = egui::ColorImage::new([mw as usize, mh as usize], pixels);
             match self.tex.as_mut() {
-                Some(t) => t.set(img, TextureOptions::LINEAR),
+                // a partial (whole-area) update writes into the existing GPU texture;
+                // a full `set` would make the renderer allocate a new texture each refresh
+                Some(t) => t.set_partial([0, 0], img, TextureOptions::LINEAR),
                 None => self.tex = Some(ctx.load_texture("minimap", img, TextureOptions::LINEAR)),
             }
         }
@@ -212,9 +214,10 @@ pub fn show(ui: &mut egui::Ui, s: &mut Session, defs: &Defs, side: f32, now: f64
     let fr: Vec<Pos2> = [glam::Vec2::new(0.0, 0.0), glam::Vec2::new(screen_px.x, 0.0), screen_px, glam::Vec2::new(0.0, screen_px.y)]
         .iter()
         .filter_map(|c| cam.screen_to_ground(*c, screen_px, 0.0).or_else(|| cam.screen_to_ground(glam::Vec2::new(c.x, screen_px.y * 0.3), screen_px, 0.0)))
+        .filter(|g| g.is_finite())
         .map(|g| xf.to_screen(g))
         .collect();
-    if fr.len() == 4 {
+    if fr.len() == 4 && screen_px.min_element() >= 2.0 {
         painter.add(Shape::closed_line(fr, Stroke::new(1.5, Color32::from_white_alpha(220))));
     }
     painter.rect_stroke(rect, 3.0, Stroke::new(1.0, pal::BRONZE_DARK), StrokeKind::Inside);
@@ -222,16 +225,26 @@ pub fn show(ui: &mut egui::Ui, s: &mut Session, defs: &Defs, side: f32, now: f64
     // interaction
     let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
     if let Some(q) = pointer {
-        let target = xf.to_world(q);
-        let inside = target.x >= 0.0 && target.y >= 0.0 && target.x <= mw && target.y <= mh;
-        if inside && resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
+        let raw = xf.to_world(q);
+        let inside = raw.x >= 0.0 && raw.y >= 0.0 && raw.x <= mw && raw.y <= mh;
+        // dragging past the map edge keeps the camera on the nearest edge point
+        let target = raw.clamp(glam::Vec2::ZERO, glam::Vec2::new(mw, mh));
+        let (shift, now, mods) = ui.input(|i| (i.modifiers.shift, i.time, i.modifiers));
+        let aiming = input::targets_ground(s.input.targeting) && !s.spectating();
+        if inside && aiming && input::primary_clicked(ui, &resp) {
+            // attack-move / patrol / rally aimed at a map point
+            input::apply_targeting(defs, s, None, Some(target), shift, now);
+        } else if !aiming && resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) && !input::mac_ctrl_click(mods) && (inside || resp.dragged()) {
             s.camera.target = target;
         }
-        if inside && resp.secondary_clicked() && !s.spectating() {
-            let shift = ui.input(|i| i.modifiers.shift);
-            input::context_order(defs, s, None, Some(target), shift, false, ui.input(|i| i.time));
+        if inside && input::secondary_clicked(ui, &resp) && !s.spectating() {
+            if s.input.targeting != input::Targeting::None {
+                s.input.targeting = input::Targeting::None;
+            } else {
+                input::context_order(defs, s, None, Some(target), shift, false, now);
+            }
         }
     }
-    resp.on_hover_text("Minimap — left-click/drag to look, right-click to move the selection");
+    resp.on_hover_text("Minimap — left-click/drag to look, right-click to move the selection (or set a building's rally point)");
     s.hud.minimap.pings.retain(|(_, _, t0)| now - t0 < 3.0 || now < *t0);
 }

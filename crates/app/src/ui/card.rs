@@ -144,9 +144,18 @@ fn build_button(defs: &Defs, w: &World, viewer: PlayerId, bt: BuildingTypeId) ->
     } else if let Some(t) = defs.building_requires[bt.idx()].filter(|t| !p.has_tech(*t)) {
         reason = Some(format!("Requires research: {}", defs.tech(t).name));
     } else if bd.category == BuildingCategory::Wonder {
-        if let Some(o) = w.entities.iter().find(|e| !e.dead && e.kind == EntityKind::Building(bt)) {
-            let who = if o.owner == viewer { "you".to_string() } else { w.players.get(o.owner as usize).map_or("someone".into(), |p| p.name.clone()) };
-            reason = Some(format!("Already built by {who} — one per match"));
+        // One of each per match, owned by whoever completes it first: a rival's
+        // unfinished site does not block you (and must not be revealed through fog).
+        let built = w.entities.iter().find(|e| !e.dead && e.kind == EntityKind::Building(bt) && (e.is_constructed() || e.owner == viewer));
+        if let Some(o) = built {
+            reason = Some(if !o.is_constructed() {
+                "You are already building this wonder".to_string()
+            } else if o.owner == viewer {
+                "You own this wonder — one per match".to_string()
+            } else {
+                let who = w.players.get(o.owner as usize).map_or("a rival".into(), |p| p.name.clone());
+                format!("Already completed by {who} — one per match")
+            });
         }
     }
     if reason.is_none() {
@@ -325,6 +334,7 @@ fn tech_button(defs: &Defs, w: &World, viewer: PlayerId, t: TechId, available: &
     b.cost = Some(cost);
     b.time = Some(w.tech_time(defs, viewer, t));
     b.affordable = p.res.covers(&cost);
+    b.hint = Some("Click: research · Right-click: cancel");
     if let Some(tr) = td.track {
         b = b.line(format!("{} track, level {}", describe::track_name(tr), td.level), pal::BRONZE);
     }
@@ -367,6 +377,7 @@ fn era_button(defs: &Defs, w: &World, viewer: PlayerId) -> Option<Btn> {
             b.cost = Some(cost);
             b.time = Some(w.era_time(defs, viewer));
             b.affordable = p.res.covers(&cost);
+            b.hint = Some("Click: advance · Right-click: cancel");
             let have = p.non_upgrade_techs(defs);
             if p.era_researching {
                 b.active = true;
@@ -426,11 +437,16 @@ fn unit_orders(defs: &Defs, w: &World, units: &[EntityId], military: bool) -> Ve
             v.push(b);
         }
     }
-    // active abilities (from the first unit that has each)
+    // active abilities (from the first unit of each type; big selections hold few types)
     let mut seen: Vec<String> = Vec::new();
+    let mut types: Vec<UnitTypeId> = Vec::new();
     for u in units {
         let Some(e) = w.entities.get(*u) else { continue };
         let Some(ut) = e.unit_type() else { continue };
+        if types.contains(&ut) {
+            continue;
+        }
+        types.push(ut);
         for (i, a) in defs.unit(ut).abilities.iter().enumerate() {
             let (name, desc, cd) = describe::ability(a);
             let Some(cd) = cd else { continue };
@@ -594,8 +610,10 @@ pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs, blocked: bool) {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for id in units.iter().chain(blds.iter()) {
-            if let Some(e) = w.entities.get(*id) {
-                format!("{:?}", e.kind).hash(&mut h);
+            match w.entities.get(*id).map(|e| e.kind) {
+                Some(EntityKind::Unit(u)) => (0u8, u.0).hash(&mut h),
+                Some(EntityKind::Building(b)) => (1u8, b.0).hash(&mut h),
+                None => {}
             }
         }
         h.finish()
@@ -650,14 +668,16 @@ pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs, blocked: bool) {
         let resp = ui.interact(r, egui::Id::unique(("card-btn", page_idx, i)), Sense::click());
         paint_button(ui, r, b, defs, resp.hovered());
         let resp = resp.on_hover_ui(|ui| tooltip(ui, b, &res));
-        if b.enabled && !blocked {
-            if resp.clicked() {
+        let (left, right) = (input::primary_clicked(ui, &resp), input::secondary_clicked(ui, &resp));
+        // right-click only ever cancels queued production (also on a button that is
+        // disabled because the item is already in progress)
+        let cancellable = matches!(b.act, Act::Train(_) | Act::Research(_) | Act::Era);
+        if !blocked {
+            if left && b.enabled {
                 fired = Some((b.act.clone(), ui.input(|i| i.modifiers.shift), false));
-            } else if resp.secondary_clicked() {
+            } else if right && cancellable {
                 fired = Some((b.act.clone(), false, true));
             }
-        } else if resp.secondary_clicked() && matches!(b.act, Act::Train(_)) && !blocked {
-            fired = Some((b.act.clone(), false, true));
         }
     }
     // hotkeys
@@ -792,22 +812,31 @@ fn tooltip(ui: &mut Ui, b: &Btn, have: &Res) {
 fn run(defs: &Defs, s: &mut Session, act: Act, shift: bool, right: bool, units: &[EntityId], blds: &[EntityId]) {
     let viewer = s.viewer;
     let w = &s.game.world;
+    if right {
+        // cancel the last queued instance of this item among the selected buildings
+        let item = match act {
+            Act::Train(line) => ProdItem::Train(line),
+            Act::Research(t) => ProdItem::Research(t),
+            Act::Era => ProdItem::AdvanceEra,
+            _ => return,
+        };
+        let mut best: Option<(EntityId, usize)> = None;
+        for e in blds.iter().filter_map(|id| w.entities.get(*id)) {
+            if let Some(i) = e.building.as_ref().and_then(|b| b.queue.iter().rposition(|q| *q == item)) {
+                best = Some((e.id, i));
+            }
+        }
+        if let Some((b, i)) = best {
+            s.game.command(viewer, Command::CancelQueue { building: b, index: i });
+        }
+        return;
+    }
     match act {
         Act::Place(bt) => s.input.targeting = Targeting::Place(bt),
         Act::Train(line) => {
-            // the selected building of this type with the shortest queue (or last queue holding the line, to cancel)
+            // the selected building of this type with the shortest queue
             let cands: Vec<&Entity> = blds.iter().filter_map(|id| w.entities.get(*id)).filter(|e| e.building_type().is_some_and(|b| defs.building_trains[b.idx()].contains(&line))).collect();
-            if right {
-                let mut best: Option<(EntityId, usize)> = None;
-                for e in &cands {
-                    if let Some(i) = e.b().queue.iter().rposition(|q| *q == ProdItem::Train(line)) {
-                        best = Some((e.id, i));
-                    }
-                }
-                if let Some((b, i)) = best {
-                    s.game.command(viewer, Command::CancelQueue { building: b, index: i });
-                }
-            } else if let Some(b) = cands.iter().min_by_key(|e| e.b().queue.len()).map(|e| e.id) {
+            if let Some(b) = cands.iter().min_by_key(|e| e.b().queue.len()).map(|e| e.id) {
                 s.game.command(viewer, Command::Train { building: b, line, count: if shift { 5 } else { 1 } });
             }
         }
@@ -855,5 +884,26 @@ fn run(defs: &Defs, s: &mut Session, act: Act, shift: bool, right: bool, units: 
                 s.game.command(viewer, Command::UseAbility { units: users, ability: i, target: at });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rival_wonder_site_does_not_block_but_a_completed_wonder_does() {
+        let defs = sovereign_sim::data::load_embedded();
+        let mut w = World::new_flat(&defs, 96, 96, 2);
+        let Some(bi) = defs.buildings.iter().position(|b| b.category == BuildingCategory::Wonder) else { return };
+        let bt = BuildingTypeId(bi as u16);
+        w.player_mut(0).era = defs.building(bt).era;
+        if let Some(t) = defs.building_requires[bi] {
+            w.player_mut(0).techs[t.idx()] = true;
+        }
+        let site = w.spawn_building(&defs, 1, bt, IVec2::new(40, 40), false);
+        assert_eq!(build_button(&defs, &w, 0, bt).reason, None, "an unfinished rival site must not block");
+        w.entities.get_mut(site).unwrap().b_mut().constructed = true;
+        assert!(build_button(&defs, &w, 0, bt).reason.is_some(), "a completed wonder is unique");
     }
 }

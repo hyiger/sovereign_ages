@@ -264,9 +264,13 @@ fn top_bar(ctx: &egui::Context, s: &mut Session, defs: &Defs, settings: &super::
         }
         // speed
         let speed_label = if s.paused { "Paused".to_string() } else { format!("{}×", s.speed) };
-        if btn(ui, &mut rx, &speed_label, "Game speed — click to cycle.\nF1 slow (0.5×) · F2 normal · F3 fast (1.5×) · F4 very fast (2×)\nP pauses") {
-            let i = super::settings::SPEEDS.iter().position(|v| *v == s.speed).unwrap_or(1);
-            s.speed = super::settings::SPEEDS[(i + 1) % super::settings::SPEEDS.len()];
+        if btn(ui, &mut rx, &speed_label, "Game speed — click to cycle (or resume when paused).\nF1 slow (0.5×) · F2 normal · F3 fast (1.5×) · F4 very fast (2×)\nP pauses") {
+            if s.paused {
+                s.paused = false;
+            } else {
+                let i = super::settings::SPEEDS.iter().position(|v| *v == s.speed).unwrap_or(1);
+                s.speed = super::settings::SPEEDS[(i + 1) % super::settings::SPEEDS.len()];
+            }
         }
         // clock
         let t = w.time;
@@ -310,7 +314,11 @@ fn top_bar(ctx: &egui::Context, s: &mut Session, defs: &Defs, settings: &super::
             }
         });
         if settings.show_fps {
-            ui.painter().text(Pos2::new(era_rect.left() - 14.0, cy), Align2::RIGHT_CENTER, format!("{fps:.0} fps"), FontId::monospace(12.0), pal::TEXT_DIM);
+            // just under the bar's right end: never collides with the resource cells
+            let g = ui.painter().layout_no_wrap(format!("{fps:.0} fps"), FontId::monospace(12.0), pal::TEXT);
+            let fr = Rect::from_min_size(Pos2::new(rect.right() - 10.0 - g.size().x, rect.bottom() + 5.0), g.size());
+            ui.painter().rect_filled(fr.expand2(Vec2::new(5.0, 2.0)), CornerRadius::same(3), Color32::from_rgba_unmultiplied(18, 15, 12, 200));
+            ui.painter().galley(fr.min, g, pal::TEXT);
         }
     });
 }
@@ -455,7 +463,8 @@ fn notifications(ctx: &egui::Context, s: &mut Session, now: f64, bottom_left: Po
             let (rect, resp) = ui.allocate_exact_size(size, if n.pos.is_some() { Sense::click() } else { Sense::hover() });
             // a short, sound-less pulse: the outline flashes in the note's colour when it arrives
             let pulse = if age < 1.5 { (1.0 - age / 1.5) as f32 } else { 0.0 };
-            ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_black_alpha((175.0 * alpha) as u8));
+            // near-opaque dark plate: coloured text must stay legible over bright terrain
+            ui.painter().rect_filled(rect, CornerRadius::same(3), Color32::from_rgba_unmultiplied(18, 15, 12, (228.0 * alpha) as u8));
             if pulse > 0.0 {
                 ui.painter().rect_stroke(rect.expand(pulse * 2.0), CornerRadius::same(4), Stroke::new(1.5, col.gamma_multiply(pulse * alpha)), StrokeKind::Outside);
             }

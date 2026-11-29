@@ -12,8 +12,8 @@ use crate::client::Session;
 use crate::render::PlacementGhost;
 use crate::ui::settings::Settings;
 use crate::ui::style::pal;
-use egui::{Color32, Key, Modifiers, PointerButton, Pos2, Stroke};
-use glam::{Vec2, Vec3};
+use egui::{Color32, Key, Modifiers, MouseWheelSource, PointerButton, Pos2, Stroke};
+use glam::{Mat4, Vec2, Vec3};
 use sovereign_sim::prelude::*;
 use sovereign_sim::systems::{fog, production};
 
@@ -44,6 +44,8 @@ pub struct InputState {
     pub press: Option<Pos2>,
     pub box_active: bool,
     pub right_press: Option<Pos2>,
+    /// The current left press is a macOS Control-click acting as a right click.
+    ctrl_click: bool,
     pub middle_last: Option<Pos2>,
     pub groups: [Vec<EntityId>; 10],
     last_group_tap: (usize, f64),
@@ -69,6 +71,7 @@ impl Default for InputState {
             press: None,
             box_active: false,
             right_press: None,
+            ctrl_click: false,
             middle_last: None,
             groups: Default::default(),
             last_group_tap: (usize::MAX, -10.0),
@@ -104,6 +107,30 @@ fn anchor(world: &World, defs: &Defs, e: &Entity) -> Vec3 {
     Vec3::new(e.pos.x, h + lift, e.pos.y)
 }
 
+/// The camera's view-projection captured once per query, so projecting many
+/// entities does not rebuild the matrices for each one.
+pub struct Proj {
+    vp: Mat4,
+    screen: Vec2,
+}
+
+impl Proj {
+    pub fn new(cam: &Camera, screen: Vec2) -> Proj {
+        Proj { vp: cam.view_proj(), screen }
+    }
+
+    /// Same mapping as `Camera::world_to_screen` (pixels; None behind the camera).
+    #[inline]
+    pub fn to_screen(&self, p: Vec3) -> Option<Vec2> {
+        let c = self.vp * p.extend(1.0);
+        if c.w <= 0.0 {
+            return None;
+        }
+        let n = c.truncate() / c.w;
+        Some(Vec2::new((n.x + 1.0) * 0.5 * self.screen.x, (1.0 - n.y) * 0.5 * self.screen.y))
+    }
+}
+
 /// Ground point under a screen pixel, refined against terrain height.
 pub fn ground_at(cam: &Camera, map: &Map, px: Vec2, screen: Vec2) -> Option<Vec2> {
     let mut g = cam.screen_to_ground(px, screen, 0.0)?;
@@ -123,15 +150,22 @@ pub fn pick(defs: &Defs, world: &World, cam: &Camera, viewer: PlayerId, px: Vec2
     let (_, right) = cam.ground_axes();
     let right3 = Vec3::new(right.x, 0.0, right.y);
     let eye = cam.eye();
+    let proj = Proj::new(cam, screen);
+    let reject = screen.y.max(1.0) * 0.25;
     let mut best_unit: Option<(f32, EntityId)> = None;
     for e in world.entities.iter() {
-        if e.dead || !e.is_unit() || !visible_to(defs, world, viewer, e) {
+        let Some(ut) = e.unit_type() else { continue };
+        if e.dead || !visible_to(defs, world, viewer, e) {
             continue;
         }
         let a = anchor(world, defs, e);
-        let Some(sp) = cam.world_to_screen(a, screen) else { continue };
-        let r = defs.unit(e.unit_type().unwrap()).radius.max(0.3);
-        let Some(sr) = cam.world_to_screen(a + right3 * (r + 0.2), screen) else { continue };
+        let Some(sp) = proj.to_screen(a) else { continue };
+        // cheap reject before the second projection: no unit is drawn this large
+        if sp.distance_squared(px) > reject * reject {
+            continue;
+        }
+        let r = defs.unit(ut).radius.max(0.3);
+        let Some(sr) = proj.to_screen(a + right3 * (r + 0.2)) else { continue };
         let rad = sp.distance(sr).max(9.0);
         let d = sp.distance(px);
         if d <= rad {
@@ -167,8 +201,8 @@ fn visible_or_explored_building(defs: &Defs, world: &World, viewer: PlayerId, e:
 }
 
 /// Screen-space (pixels) position of an entity anchor.
-pub fn entity_screen(defs: &Defs, world: &World, cam: &Camera, e: &Entity, screen: Vec2) -> Option<Vec2> {
-    cam.world_to_screen(anchor(world, defs, e), screen)
+pub fn entity_screen(defs: &Defs, world: &World, proj: &Proj, e: &Entity) -> Option<Vec2> {
+    proj.to_screen(anchor(world, defs, e))
 }
 
 fn in_view(p: Vec2, screen: Vec2) -> bool {
@@ -398,8 +432,28 @@ pub fn context_commands(
     (cmds, Some((g, pal::GREEN)))
 }
 
+/// macOS: a Control-click (without Cmd) is the platform's secondary click.
+pub fn mac_ctrl_click(m: Modifiers) -> bool {
+    cfg!(target_os = "macos") && m.ctrl && !m.mac_cmd
+}
+
+/// A widget was "right-clicked": a real secondary click, or a macOS Control-click.
+pub fn secondary_clicked(ui: &egui::Ui, resp: &egui::Response) -> bool {
+    resp.secondary_clicked() || (resp.clicked() && ui.input(|i| mac_ctrl_click(i.modifiers)))
+}
+
+/// A widget was left-clicked (and not by a macOS Control-click).
+pub fn primary_clicked(ui: &egui::Ui, resp: &egui::Response) -> bool {
+    resp.clicked() && !ui.input(|i| mac_ctrl_click(i.modifiers))
+}
+
+/// Targeting modes that can be aimed at a bare map point (e.g. on the minimap).
+pub fn targets_ground(t: Targeting) -> bool {
+    matches!(t, Targeting::AttackMove | Targeting::Patrol | Targeting::Rally)
+}
+
 /// Execute the current targeting mode at the cursor (left click).
-fn apply_targeting(defs: &Defs, s: &mut Session, target: Option<EntityId>, ground: Option<Vec2>, shift: bool, now: f64) {
+pub fn apply_targeting(defs: &Defs, s: &mut Session, target: Option<EntityId>, ground: Option<Vec2>, shift: bool, now: f64) {
     let viewer = s.viewer;
     let units = own_units(&s.game.world, viewer, &s.selection);
     let keep = shift;
@@ -520,7 +574,7 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
     s.camera.aspect = screen.x / screen.y.max(1.0);
     prune_selection(defs, s);
 
-    let (pointer, mods, scroll, zoom, primary_pressed, primary_released, primary_down, sec_pressed, sec_released, middle_down, dbl) = ctx.input(|i| {
+    let (pointer, mods, scroll, zoom, mut primary_pressed, mut primary_released, primary_down, mut sec_pressed, mut sec_released, middle_down, dbl) = ctx.input(|i| {
         (
             i.pointer.latest_pos(),
             i.modifiers,
@@ -535,6 +589,18 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
             i.pointer.button_double_clicked(PointerButton::Primary),
         )
     });
+    // macOS: Control-click is the system secondary click (one-button mice, trackpads
+    // without two-finger click), so it issues context orders like a right click.
+    if primary_pressed && mac_ctrl_click(mods) {
+        primary_pressed = false;
+        sec_pressed = true;
+        s.input.ctrl_click = true;
+    }
+    if primary_released && s.input.ctrl_click {
+        primary_released = false;
+        sec_released = true;
+        s.input.ctrl_click = false;
+    }
     let over_ui = ctx.is_pointer_over_egui() || ctx.egui_is_using_pointer();
     let typing = ctx.text_edit_focused();
 
@@ -542,6 +608,12 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
     let world_pointer = pointer.filter(|_| !over_ui && !f.blocked);
     s.input.hovered = None;
     s.input.ground = None;
+    s.input.placement = None;
+    s.input.placement_error = None;
+    // minimised / zero-sized window: nothing to pick or project
+    if screen.x < 2.0 || screen.y < 2.0 {
+        return;
+    }
     if let Some(p) = world_pointer {
         let px = to_px(p);
         s.input.ground = ground_at(&s.camera, &s.game.world.map, px, screen);
@@ -549,8 +621,6 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
     }
 
     // ---- placement ghost -------------------------------------------------------
-    s.input.placement = None;
-    s.input.placement_error = None;
     if let Targeting::Place(bt) = s.input.targeting {
         if let Some(g) = s.input.ground {
             let fp = defs.building(bt).footprint;
@@ -576,6 +646,10 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
     if primary_pressed {
         s.input.press = world_pointer;
         s.input.box_active = false;
+    } else if !primary_down && !primary_released && s.input.press.is_some() {
+        // the button was released outside the window: drop the pending click/box
+        s.input.press = None;
+        s.input.box_active = false;
     }
     if let (Some(start), Some(cur)) = (s.input.press, pointer) {
         if primary_down && s.input.targeting == Targeting::None && start.distance(cur) > 5.0 {
@@ -592,7 +666,8 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
                 let ground = s.input.ground;
                 apply_targeting(defs, s, target, ground, mods.shift, now);
             } else {
-                click_select(defs, s, s.input.hovered, mods.shift, mods.command || mods.ctrl, dbl || (now - s.input.last_click.0 < 0.35 && s.input.last_click.1 == s.input.hovered && s.input.hovered.is_some()), screen, now);
+                // Cmd-click on macOS (Control-click is the right click there), Ctrl-click elsewhere
+                click_select(defs, s, s.input.hovered, mods.shift, mods.command, dbl || (now - s.input.last_click.0 < 0.35 && s.input.last_click.1 == s.input.hovered && s.input.hovered.is_some()), screen, now);
             }
         }
         s.input.box_active = false;
@@ -600,14 +675,12 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
     if sec_pressed {
         s.input.right_press = world_pointer;
     }
-    if sec_released {
-        if s.input.right_press.take().is_some() {
-            if s.input.targeting != Targeting::None {
-                s.input.targeting = Targeting::None;
-            } else if !s.spectating() {
-                let (t, g) = (s.input.hovered, s.input.ground);
-                context_order(defs, s, t, g, mods.shift, mods.alt, now);
-            }
+    if sec_released && s.input.right_press.take().is_some() {
+        if s.input.targeting != Targeting::None {
+            s.input.targeting = Targeting::None;
+        } else if !s.spectating() {
+            let (t, g) = (s.input.hovered, s.input.ground);
+            context_order(defs, s, t, g, mods.shift, mods.alt, now);
         }
     }
 
@@ -708,10 +781,22 @@ fn camera_control(
     } else {
         s.input.middle_last = None;
     }
-    // zoom
+    // scroll: a mouse wheel zooms; on a trackpad (macOS reports the source) two-finger
+    // scrolling drags the map and pinching zooms, unless the player prefers scroll-to-zoom
     if !over_ui {
-        if scroll.y.abs() > 0.0 {
+        let source = ctx.input(|i| i.scroll_source());
+        let trackpad = matches!(source, Some(MouseWheelSource::Trackpad | MouseWheelSource::Momentum));
+        if trackpad && f.settings.trackpad_pan {
+            if scroll != egui::Vec2::ZERO {
+                s.camera.pan(scroll.x, scroll.y);
+            }
+        } else if scroll.y.abs() > 0.0 {
             s.camera.zoom(scroll.y / 50.0);
+        }
+        // trackpad two-finger rotation turns the map with the fingers
+        let rot = ctx.input(|i| i.rotation_delta());
+        if rot.abs() > 1e-5 {
+            s.camera.yaw -= rot;
         }
         if (zoom - 1.0).abs() > 1e-4 {
             s.camera.distance = (s.camera.distance / zoom).clamp(s.camera.min_distance, s.camera.max_distance);
@@ -725,7 +810,8 @@ fn box_select(defs: &Defs, s: &mut Session, a: Vec2, b: Vec2, screen: Vec2, shif
     let min = a.min(b);
     let max = a.max(b);
     let w = &s.game.world;
-    let inside = |e: &Entity| entity_screen(defs, w, &s.camera, e, screen).is_some_and(|p| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y);
+    let proj = Proj::new(&s.camera, screen);
+    let inside = |e: &Entity| entity_screen(defs, w, &proj, e).is_some_and(|p| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y);
     let mut units: Vec<EntityId> = w.owned(s.viewer).filter(|e| e.is_unit() && e.on_map() && inside(e)).map(|e| e.id).collect();
     if units.is_empty() {
         units = w.owned(s.viewer).filter(|e| e.is_building() && inside(e)).map(|e| e.id).collect();
@@ -759,10 +845,11 @@ fn click_select(defs: &Defs, s: &mut Session, hit: Option<EntityId>, shift: bool
     if (double || ctrl) && own {
         // all own entities of this type visible on screen
         let kind = e.kind;
+        let proj = Proj::new(&s.camera, screen);
         let mut sel: Vec<EntityId> = w
             .owned(viewer)
             .filter(|o| o.kind == kind && o.on_map())
-            .filter(|o| entity_screen(defs, w, &s.camera, o, screen).is_some_and(|p| in_view(p, screen)))
+            .filter(|o| entity_screen(defs, w, &proj, o).is_some_and(|p| in_view(p, screen)))
             .map(|o| o.id)
             .collect();
         if shift {
@@ -796,7 +883,9 @@ fn hotkeys(ctx: &egui::Context, s: &mut Session, f: &FrameCtx, now: f64) {
         let cmd = m.command || m.ctrl;
         if let Some(d) = DIGITS.iter().position(|k| *k == key) {
             if cmd {
-                s.input.groups[d] = s.selection.clone();
+                // only own entities can be grouped (an inspected enemy is not)
+                let w = &s.game.world;
+                s.input.groups[d] = s.selection.iter().copied().filter(|id| w.entities.get(*id).is_some_and(|e| e.owner == viewer)).collect();
             } else if m.shift {
                 let mut sel = s.selection.clone();
                 for id in &s.input.groups[d] {
@@ -912,7 +1001,7 @@ pub fn draw_overlays(ctx: &egui::Context, s: &mut Session, defs: &Defs, screen: 
             painter.rect_stroke(r, 0.0, Stroke::new(1.0, pal::GOLD), egui::StrokeKind::Inside);
         }
     }
-    // order markers: shrinking diamond on the ground
+    // order markers: shrinking ring on the ground (few and short-lived)
     s.input.markers.retain(|m| now - m.time < 0.7);
     for m in &s.input.markers {
         let t = ((now - m.time) / 0.7) as f32;
@@ -950,7 +1039,7 @@ pub fn draw_overlays(ctx: &egui::Context, s: &mut Session, defs: &Defs, screen: 
             let font = egui::FontId::proportional(13.0);
             let g = painter.layout_no_wrap(text, font, col);
             let r = egui::Rect::from_min_size(p + egui::vec2(18.0, 20.0), g.size()).expand(4.0);
-            painter.rect_filled(r, 3.0, Color32::from_black_alpha(190));
+            painter.rect_filled(r, 3.0, Color32::from_rgba_unmultiplied(18, 15, 12, 228));
             painter.galley(r.min + egui::vec2(4.0, 4.0), g, col);
         }
     }
@@ -994,6 +1083,21 @@ mod tests {
     }
 
     #[test]
+    fn clockwise_finger_rotation_turns_the_map_clockwise() {
+        // the rotate gesture applies `yaw -= rot` with egui's clockwise-positive rot
+        let screen = Vec2::new(1280.0, 800.0);
+        let mut cam = Camera { target: Vec2::new(64.0, 64.0), ..Default::default() };
+        cam.aspect = screen.x / screen.y;
+        let c = cam.world_to_screen(Vec3::new(64.0, 0.0, 64.0), screen).unwrap();
+        let p = Vec3::new(70.0, 0.0, 64.0);
+        let a = cam.world_to_screen(p, screen).unwrap() - c;
+        cam.yaw -= 0.05;
+        let b = cam.world_to_screen(p, screen).unwrap() - c;
+        // screen y points down: a positive cross product is a visually clockwise turn
+        assert!(a.perp_dot(b) > 0.0, "{a:?} -> {b:?}");
+    }
+
+    #[test]
     fn pick_finds_unit_under_its_projection_and_building_footprint() {
         let (defs, mut w) = world();
         let spear = defs.line_tiers[defs.line_id("heavy_inf").unwrap().idx()][0];
@@ -1003,7 +1107,10 @@ mod tests {
         let mut cam = Camera { target: Vec2::new(34.0, 34.0), ..Default::default() };
         let screen = Vec2::new(1280.0, 800.0);
         cam.aspect = screen.x / screen.y;
-        let px = entity_screen(&defs, &w, &cam, w.entities.get(u).unwrap(), screen).unwrap();
+        let px = entity_screen(&defs, &w, &Proj::new(&cam, screen), w.entities.get(u).unwrap()).unwrap();
+        // the cached projection matches the camera's own
+        let direct = cam.world_to_screen(anchor(&w, &defs, w.entities.get(u).unwrap()), screen).unwrap();
+        assert!(px.distance(direct) < 1e-3);
         assert_eq!(pick(&defs, &w, &cam, 0, px, screen), Some(u));
         let bc = cam.world_to_screen(Vec3::new(41.5, w.map.height_at(Vec2::new(41.5, 41.5)), 41.5), screen).unwrap();
         assert_eq!(pick(&defs, &w, &cam, 0, bc, screen), Some(b));

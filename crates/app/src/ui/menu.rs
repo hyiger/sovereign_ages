@@ -182,7 +182,9 @@ pub fn pause_menu(ctx: &egui::Context, s: &Session) -> Option<PauseAction> {
                 }
                 style::divider(ui, 240.0);
                 let resign = if s.campaign_battle { "Retreat" } else { "Resign" };
-                if style::menu_button(ui, resign, 260.0, s.result().is_none()).on_hover_text("Concede this match").clicked() {
+                // a spectator has nothing to concede (it would resign the watched computer player)
+                let can_resign = s.result().is_none() && !s.spectating();
+                if style::menu_button(ui, resign, 260.0, can_resign).on_hover_text("Concede this match").clicked() {
                     action = Some(PauseAction::Resign);
                 }
                 let quit = if s.campaign_battle { "Return to Campaign" } else { "Quit to Menu" };
