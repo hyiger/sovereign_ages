@@ -57,11 +57,29 @@ fn model_world(v: MIn) -> vec3<f32> {
     return rotate_model(p, v.i_xf, v.i_pos.w) + v.i_pos.xyz;
 }
 
+// Never-explored ground hides everything standing on it: decorations are drawn
+// for the whole map, and their silhouettes would otherwise give away forests and
+// deposits in unexplored land. Placement ghosts are exempt.
+fn hidden_by_fog(v: MIn) -> bool {
+    if (g.map.w > 0.5 || v.i_params.w == MODE_GHOST_OK || v.i_params.w == MODE_GHOST_BAD) {
+        return false;
+    }
+    let sz = vec2<i32>(i32(g.map.x), i32(g.map.y));
+    let t = clamp(vec2<i32>(floor(v.i_pos.xz)), vec2<i32>(0), sz - vec2<i32>(1));
+    return textureLoad(fog_tex, t, 0).r < 0.25;
+}
+
+// Degenerate clip position: every vertex of the instance collapses outside the clip volume.
+const CULLED: vec4<f32> = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+
 @vertex
 fn vs_model(v: MIn) -> MOut {
     var o: MOut;
     let wp = model_world(v);
     o.clip = g.view_proj * vec4<f32>(wp, 1.0);
+    if (hidden_by_fog(v)) {
+        o.clip = CULLED;
+    }
     o.world = wp;
     let ns = v.normal / vec3<f32>(v.i_xf.x, v.i_xf.y, v.i_xf.x);
     o.normal = normalize(rotate_model(ns, v.i_xf, v.i_pos.w));
@@ -132,6 +150,14 @@ fn fs_model(i: MOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
 
 @vertex
 fn vs_shadow(v: MIn) -> @builtin(position) vec4<f32> {
-    let wp = model_world(v);
+    if (hidden_by_fog(v)) {
+        return CULLED;
+    }
+    // foundations cast the shadow of the part built so far (the scaffold above is see-through)
+    var m = v;
+    if (v.i_params.x >= 0.0) {
+        m.pos.y = min(m.pos.y, v.i_params.x);
+    }
+    let wp = model_world(m);
     return g.light_vp * vec4<f32>(wp, 1.0);
 }

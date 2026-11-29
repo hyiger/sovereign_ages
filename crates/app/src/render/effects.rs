@@ -94,7 +94,7 @@ impl Effects {
         if self.parts.len() >= MAX_PARTICLES {
             return;
         }
-        let rot = self.rand() * 6.28;
+        let rot = self.rand() * std::f32::consts::TAU;
         let spin = self.rsym() * 2.0;
         let seed = self.rand();
         self.parts.push(Particle { pos, vel, age: 0.0, life, size0, size1, c0, c1, kind, gravity, drag, rot, spin, seed, dir: Vec3::X });

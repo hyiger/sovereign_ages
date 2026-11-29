@@ -64,6 +64,7 @@ fn fence(b: &mut MeshBuilder, a: Vec3, c: Vec3) {
     b.bar(a + v3(0.0, 0.09, 0.0), c + v3(0.0, 0.09, 0.0), 0.025, 0.03);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn columns(b: &mut MeshBuilder, x: f32, z0: f32, z1: f32, n: i32, y0: f32, h: f32, r: f32, col: u32) {
     b.c(col);
     for i in 0..n {
@@ -74,6 +75,7 @@ fn columns(b: &mut MeshBuilder, x: f32, z0: f32, z1: f32, n: i32, y0: f32, h: f3
 }
 
 /// Window strip: emissive panes along a wall facing +X at `x`.
+#[allow(clippy::too_many_arguments)]
 fn windows_x(b: &mut MeshBuilder, x: f32, z0: f32, z1: f32, y: f32, n: i32, w: f32, h: f32) {
     b.glow(0xffd98a, 0.35);
     for i in 0..n {
@@ -82,6 +84,7 @@ fn windows_x(b: &mut MeshBuilder, x: f32, z0: f32, z1: f32, y: f32, n: i32, w: f
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn windows_z(b: &mut MeshBuilder, z: f32, x0: f32, x1: f32, y: f32, n: i32, w: f32, h: f32) {
     b.glow(0xffd98a, 0.35);
     for i in 0..n {

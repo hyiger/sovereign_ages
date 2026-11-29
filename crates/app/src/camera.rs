@@ -11,6 +11,7 @@
 //! The camera tilts toward the horizon as it zooms in (more perspective close
 //! up, more top-down far out).
 
+use crate::render::terrain::surface_height;
 use glam::{Mat4, Vec2, Vec3, Vec4Swizzles};
 use sovereign_sim::prelude::*;
 
@@ -43,6 +44,8 @@ pub struct Camera {
     pub glide: Option<Vec2>,
     /// Values after the last `update`/`zoom` (detects direct field writes).
     applied: (f32, f32),
+    /// `target` after the last `update`/`focus_on` (a direct write cancels a glide).
+    applied_target: Vec2,
     /// True once `update` has been called (otherwise zoom/rotate apply instantly).
     smoothing: bool,
 }
@@ -65,6 +68,7 @@ impl Default for Camera {
             yaw_target: yaw,
             glide: None,
             applied: (d, yaw),
+            applied_target: Vec2::new(64.0, 64.0),
             smoothing: false,
         }
     }
@@ -78,7 +82,7 @@ pub fn to_render(p: Vec2, height: f32) -> Vec3 {
 
 /// Ground height for land objects (never below the water surface).
 pub fn ground_height(world: &World, p: Vec2) -> f32 {
-    world.map.height_at(p).max(WATER_LEVEL + 0.04)
+    surface_height(&world.map, p).max(WATER_LEVEL + 0.04)
 }
 
 /// Render-space base position of an entity at sim position `pos` (feet / waterline / flight altitude).
@@ -89,16 +93,19 @@ pub fn entity_base(world: &World, defs: &Defs, e: &Entity, pos: Vec2) -> Vec3 {
             Domain::Water => to_render(pos, WATER_LEVEL),
             Domain::Air => to_render(pos, AIR_HEIGHT),
         },
-        EntityKind::Building(bt) => {
-            let f = defs.building(bt).footprint;
-            let (hx, hy) = (f.0 as f32 * 0.5 - 0.3, f.1 as f32 * 0.5 - 0.3);
-            let mut s = world.map.height_at(pos);
-            for (dx, dy) in [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)] {
-                s += world.map.height_at(pos + Vec2::new(dx, dy));
-            }
-            to_render(pos, (s / 5.0).max(WATER_LEVEL))
-        }
+        EntityKind::Building(bt) => building_base(world, defs.building(bt).footprint, pos),
     }
+}
+
+/// Render-space base of a building with footprint `f` centred at sim position `pos`
+/// (mean ground height over the footprint, never below the water surface).
+pub fn building_base(world: &World, f: (u8, u8), pos: Vec2) -> Vec3 {
+    let (hx, hy) = (f.0 as f32 * 0.5 - 0.3, f.1 as f32 * 0.5 - 0.3);
+    let mut s = surface_height(&world.map, pos);
+    for (dx, dy) in [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)] {
+        s += surface_height(&world.map, pos + Vec2::new(dx, dy));
+    }
+    to_render(pos, (s / 5.0).max(WATER_LEVEL))
 }
 
 /// Approximate pick volume of an entity: (horizontal radius, height, vertical offset of the bottom).
@@ -130,7 +137,8 @@ impl Camera {
         let span = (self.max_distance - self.min_distance).max(1.0);
         let t = ((self.distance - self.min_distance) / span).clamp(0.0, 1.0);
         let k = (1.0 - t).powf(1.6);
-        self.pitch - self.tilt * k
+        // never flatter than ~20 degrees, whatever pitch the UI sets
+        (self.pitch - self.tilt * k).max(0.35)
     }
     pub fn eye(&self) -> Vec3 {
         let t = to_render(self.target, 0.0);
@@ -159,9 +167,11 @@ impl Camera {
         let right = Vec2::new(-fwd.y, fwd.x);
         (fwd, right)
     }
+    /// Pan by a screen-space delta in pixels (points) of a ~720 px tall view: the
+    /// ground under the cursor moves about as far as the pointer, at any zoom.
     pub fn pan(&mut self, screen_dx: f32, screen_dy: f32) {
         let (fwd, right) = self.ground_axes();
-        let k = self.distance * 0.0025;
+        let k = self.distance * 2.0 * (self.fov_y * 0.5).tan() / 720.0;
         self.target += (right * -screen_dx + fwd * screen_dy) * k;
         self.glide = None;
     }
@@ -199,6 +209,10 @@ impl Camera {
         }
         let ky = 1.0 - (-dt * 10.0).exp();
         self.yaw += (self.yaw_target - self.yaw) * ky;
+        if self.glide.is_some() && self.target.distance_squared(self.applied_target) > 1e-8 {
+            // the target was set directly (minimap click, hotkey jump): that wins
+            self.glide = None;
+        }
         if let Some(g) = self.glide {
             let kg = 1.0 - (-dt * 7.0).exp();
             self.target += (g - self.target) * kg;
@@ -208,10 +222,19 @@ impl Camera {
             }
         }
         self.applied = (self.distance, self.yaw);
+        self.applied_target = self.target;
     }
     pub fn clamp_to(&mut self, w: f32, h: f32) {
-        self.target.x = self.target.x.clamp(0.0, w);
-        self.target.y = self.target.y.clamp(0.0, h);
+        let lo = Vec2::ZERO;
+        let hi = Vec2::new(w, h);
+        let in_sync = self.target.distance_squared(self.applied_target) <= 1e-8;
+        self.target = self.target.clamp(lo, hi.max(lo));
+        if in_sync {
+            self.applied_target = self.target;
+        }
+        if let Some(g) = self.glide.as_mut() {
+            *g = g.clamp(lo, hi.max(lo));
+        }
     }
     /// Ray from a screen pixel (origin, direction) in render space.
     pub fn screen_ray(&self, px: Vec2, screen: Vec2) -> (Vec3, Vec3) {
@@ -286,6 +309,7 @@ impl Camera {
     pub fn focus_on(&mut self, pos: Vec2) {
         if self.smoothing {
             self.glide = Some(pos);
+            self.applied_target = self.target;
         } else {
             self.target = pos;
         }
@@ -303,7 +327,7 @@ impl Camera {
         let p = o + d * t;
         Some(Vec2::new(p.x, p.z))
     }
-    /// Intersect a screen ray with the actual terrain (ray-marched over `Map::height_at`).
+    /// Intersect a screen ray with the drawn terrain (ray-marched over `surface_height`).
     pub fn screen_to_terrain(&self, world: &World, px: Vec2, screen: Vec2) -> Option<Vec2> {
         let (o, d) = self.screen_ray(px, screen);
         if d.y >= -1e-4 {
@@ -316,14 +340,14 @@ impl Camera {
         let mut prev = t;
         for _ in 0..4000 {
             let p = o + d * t;
-            let h = world.map.height_at(Vec2::new(p.x, p.z)).max(WATER_LEVEL);
+            let h = surface_height(&world.map, Vec2::new(p.x, p.z)).max(WATER_LEVEL);
             if p.y <= h {
                 // refine between prev and t
                 let (mut a, mut b) = (prev, t);
                 for _ in 0..12 {
                     let m = (a + b) * 0.5;
                     let q = o + d * m;
-                    if q.y <= world.map.height_at(Vec2::new(q.x, q.z)).max(WATER_LEVEL) {
+                    if q.y <= surface_height(&world.map, Vec2::new(q.x, q.z)).max(WATER_LEVEL) {
                         b = m;
                     } else {
                         a = m;
@@ -422,7 +446,7 @@ impl Camera {
     pub fn pick_entity(&self, world: &World, defs: &Defs, px: Vec2, screen: Vec2) -> Option<EntityId> {
         self.pick_inner(world, defs, None, px, screen)
     }
-    /// Like `pick_entity` but only entities `viewer` can see (enemy buildings on explored tiles count).
+    /// Like `pick_entity` but only entities `viewer` can currently see (see `is_visible_to`).
     pub fn pick_entity_for(&self, world: &World, defs: &Defs, viewer: PlayerId, px: Vec2, screen: Vec2) -> Option<EntityId> {
         self.pick_inner(world, defs, Some(viewer), px, screen)
     }
@@ -458,19 +482,22 @@ impl Camera {
     }
 }
 
-/// Visibility rule shared by rendering and picking: own/allied always; enemy units
-/// when currently visible; enemy buildings once their tile has been explored.
+/// True when `viewer` sees everything: reveal-map matches and spectators (a viewer
+/// that is not a player slot).
+pub fn sees_all(world: &World, viewer: PlayerId) -> bool {
+    world.fog.reveal_all || viewer as usize >= world.players.len()
+}
+
+/// Own or allied entity (always shown with its live state).
+pub fn is_friendly_to(world: &World, viewer: PlayerId, e: &Entity) -> bool {
+    e.owner == viewer || (e.owner != NEUTRAL && (e.owner as usize) < world.players.len() && world.is_friendly(viewer, e.owner))
+}
+
+/// Picking rule (matches the UI's): own/allied always, others only while
+/// currently visible. The renderer additionally draws enemy buildings as last
+/// seen while fog hides them; those cannot be picked.
 pub fn is_visible_to(world: &World, defs: &Defs, viewer: PlayerId, e: &Entity) -> bool {
-    if e.owner == viewer || world.fog.reveal_all {
-        return true;
-    }
-    if e.owner != NEUTRAL && (e.owner as usize) < world.players.len() && world.is_friendly(viewer, e.owner) {
-        return true;
-    }
-    if e.is_building() {
-        return world.fog.explored(viewer, Map::tile_of(e.pos));
-    }
-    sovereign_sim::systems::fog::is_entity_visible(defs, world, viewer, e)
+    sees_all(world, viewer) || is_friendly_to(world, viewer, e) || sovereign_sim::systems::fog::is_entity_visible(defs, world, viewer, e)
 }
 
 #[cfg(test)]
@@ -503,6 +530,34 @@ mod tests {
         }
         assert!((cam.distance - cam.zoom_target).abs() < 1e-3);
         assert!(cam.effective_pitch() < far_pitch, "zooming in tilts toward the horizon");
+    }
+
+    #[test]
+    fn direct_target_write_cancels_glide() {
+        let mut cam = Camera::default();
+        cam.update(0.016);
+        cam.focus_on(Vec2::new(10.0, 10.0));
+        cam.update(0.016);
+        cam.clamp_to(128.0, 128.0);
+        assert!(cam.glide.is_some(), "glide in progress");
+        cam.target = Vec2::new(90.0, 90.0); // e.g. a minimap click
+        cam.update(0.016);
+        assert!(cam.glide.is_none());
+        assert_eq!(cam.target, Vec2::new(90.0, 90.0));
+    }
+
+    #[test]
+    fn pan_tracks_the_pointer() {
+        // dragging by N pixels of a 720 px tall view moves the ground by N pixels
+        let mut cam = Camera { target: Vec2::new(50.0, 50.0), ..Default::default() };
+        let screen = Vec2::new(1280.0, 720.0);
+        let centre = cam.target;
+        cam.pan(100.0, 0.0);
+        let s = cam.sim_to_screen(centre, 0.0, screen).unwrap();
+        assert!((s.x - 740.0).abs() < 4.0 && (s.y - 360.0).abs() < 4.0, "sideways drag moved the ground to {s}");
+        cam.pan(-100.0, 100.0);
+        let s = cam.sim_to_screen(centre, 0.0, screen).unwrap();
+        assert!((s.x - 640.0).abs() < 4.0 && (60.0..140.0).contains(&(s.y - 360.0)), "downward drag moved the ground to {s}");
     }
 
     #[test]

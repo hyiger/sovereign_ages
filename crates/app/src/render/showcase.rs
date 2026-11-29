@@ -363,6 +363,20 @@ pub fn build(base: &Defs, fog: bool) -> Showcase {
             _ => {}
         }
     }
+    // a patrol on the hill slopes (ground placement and rings on steep terrain)
+    for (i, key) in ["sword", "spear", "bow", "cav_light", "worker", "musket", "tank", "catapult"].iter().enumerate() {
+        let Some(ut) = unit_by_model(&defs, key) else { continue };
+        let a = i as f32 * 0.785;
+        let id = world.spawn_unit(&defs, 2, ut, Vec2::new(94.0 + a.cos() * 4.6, 8.0 + a.sin() * 4.6));
+        world.entities.get_mut(id).unwrap().facing = a + 1.57;
+        if i % 3 == 0 {
+            selection.push(id);
+        }
+    }
+    if let Some(bt) = building_by_model(&defs, "tower") {
+        let id = world.spawn_building(&defs, 2, bt, IVec2::new(88, 13), true);
+        selection.push(id);
+    }
     let uid = |k: &str| unit_ids.iter().find(|(kk, _)| kk == k).map(|(_, id)| *id);
 
     // ---- projectiles -------------------------------------------------------------------------

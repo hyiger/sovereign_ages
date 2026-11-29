@@ -182,7 +182,7 @@ fn garden(b: &mut MeshBuilder) {
         b.boxab(v3(-s * 0.5 - 0.05, y + 0.6, -s * 0.5 - 0.05), v3(s * 0.5 + 0.05, y + 0.78, s * 0.5 + 0.05));
         // arches
         b.c(0x6a4a30);
-        for k in 0..(4 + i * 0) {
+        for k in 0..4 {
             let z = -s * 0.4 + k as f32 * s * 0.8 / 3.0;
             b.boxab(v3(s * 0.5, y + 0.1, z - 0.1), v3(s * 0.5 + 0.01, y + 0.45, z + 0.1));
         }

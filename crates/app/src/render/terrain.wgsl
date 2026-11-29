@@ -115,22 +115,39 @@ fn vs_water(v: WIn) -> WOut {
     return o;
 }
 
+// One travelling ripple: slope (d/dx, d/dz) of a sine wave along `dir` with
+// wavenumber `k` and slope amplitude `amp`, faded out once a wavelength covers
+// fewer than ~12 pixels (`fw` = world units per pixel): it would alias, and
+// distant regular ripples read as stripes in the sun's reflection.
+fn ripple(p: vec2<f32>, t: f32, dir: vec2<f32>, k: f32, speed: f32, amp: f32, fw: f32) -> vec2<f32> {
+    let wl = 6.2832 / k;
+    let fade = 1.0 - smoothstep(wl / 16.0, wl / 8.0, fw);
+    return dir * (cos(dot(dir, p) * k + t * speed) * amp * fade);
+}
+
 @fragment
 fn fs_water(i: WOut) -> @location(0) vec4<f32> {
     let t = g.eye.w;
     let p = i.world.xz;
     let depth = i.info.x;
     let outside = i.info.y > 0.5;
+    // world units covered by one pixel (taken before any discard: derivatives need uniform flow)
+    let fw = length(fwidth(p));
     if (depth <= -0.02) {
         discard;
     }
 
-    // gentle wave normal from a few travelling sines
-    let a1 = p.x * 1.10 + p.y * 0.35 + t * 1.15;
-    let a2 = p.y * 1.45 - p.x * 0.55 - t * 0.95;
-    let a3 = (p.x + p.y) * 3.1 + t * 2.1;
-    let dx = cos(a1) * 1.10 * 0.05 - cos(a2) * 0.55 * 0.04 + cos(a3) * 3.1 * 0.012;
-    let dz = cos(a1) * 0.35 * 0.05 + cos(a2) * 1.45 * 0.04 + cos(a3) * 3.1 * 0.012;
+    // ripple normal: five waves in different directions with non-harmonic
+    // wavelengths (quasi-periodic, so the glint never forms a regular lattice)
+    var d = ripple(p, t, vec2<f32>(0.94, 0.34), 0.90, 1.0, 0.030, fw);
+    d += ripple(p, t, vec2<f32>(-0.42, 0.91), 1.37, 1.3, 0.024, fw);
+    d += ripple(p, t, vec2<f32>(0.62, -0.78), 2.13, 1.7, 0.018, fw);
+    d += ripple(p, t, vec2<f32>(-0.87, -0.49), 3.31, 2.2, 0.013, fw);
+    d += ripple(p, t, vec2<f32>(0.17, 0.98), 4.70, 2.8, 0.010, fw);
+    // far away the sea calms down: regular ripples would read as a lattice in the sun's reflection
+    d *= 1.0 - smoothstep(70.0, 150.0, distance(i.world, g.eye.xyz));
+    let dx = d.x;
+    let dz = d.y;
     let n = normalize(vec3<f32>(-dx, 1.0, -dz));
     let v = normalize(g.eye.xyz - i.world);
     let l = g.light_dir.xyz;
@@ -147,9 +164,12 @@ fn fs_water(i: WOut) -> @location(0) vec4<f32> {
     let ndl = max(dot(n, l), 0.0);
     let fres = pow(1.0 - max(dot(n, v), 0.0), 4.0);
     let h = normalize(l + v);
-    let spec = pow(max(dot(n, h), 0.0), 120.0) * 1.6 * sh;
+    // sun glint: tight on resolvable ripples, a broad dim sheen where the
+    // water is too far away for ripples (a tight lobe on flat water would be one hot spot)
+    let rough = smoothstep(0.08, 0.8, fw);
+    let spec = pow(max(dot(n, h), 0.0), mix(180.0, 40.0, rough)) * mix(0.3, 0.08, rough) * sh;
     var col = water * (g.sun.rgb * (0.25 + 0.45 * ndl) * mix(0.6, 1.0, sh) + g.sky.rgb * 0.6);
-    col += g.sky.rgb * fres * 0.9 + g.sun.rgb * spec;
+    col += g.sky.rgb * fres * 0.6 + g.sun.rgb * spec;
 
     // shoreline foam
     var foam = 0.0;

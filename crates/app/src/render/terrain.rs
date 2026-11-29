@@ -281,33 +281,74 @@ impl TerrainRenderer {
     }
 }
 
-/// Height of every tile corner ((w+1) × (h+1)), averaged over adjacent tiles; water is pushed below sea level.
+/// Height of the rendered terrain at tile corner (`cx`, `cy`): the mean of the
+/// (up to four) tiles sharing it, with water tiles pushed below and land tiles
+/// above sea level so shorelines stay crisp.
+pub fn corner_height(map: &Map, cx: i32, cy: i32) -> f32 {
+    let mut s = 0.0;
+    let mut n = 0.0;
+    let mut water = 0;
+    for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+        let (x, y) = (cx + dx, cy + dy);
+        if map.in_bounds(x, y) {
+            let t = map.tile(x, y);
+            if t.terrain.is_water() {
+                water += 1;
+                s += t.height.min(-0.3);
+            } else {
+                s += t.height.max(0.05);
+            }
+            n += 1.0;
+        }
+    }
+    let v = if n > 0.0 { s / n } else { 0.0 };
+    if water as f32 == n {
+        v.min(-0.3)
+    } else {
+        v
+    }
+}
+
+/// Height of the rendered terrain surface at a sim position — exactly the
+/// triangles of the terrain mesh (same corner heights and diagonal split).
+/// Everything placed on the ground uses this rather than `Map::height_at`
+/// (bilinear between tile centres), which on hills differs from the drawn
+/// surface by up to a unit and would leave units and trees floating or buried.
+pub fn surface_height(map: &Map, p: glam::Vec2) -> f32 {
+    let (w, h) = (map.w as i32, map.h as i32);
+    if w <= 0 || h <= 0 {
+        return 0.0;
+    }
+    let x0 = (p.x.floor() as i32).clamp(0, w - 1);
+    let y0 = (p.y.floor() as i32).clamp(0, h - 1);
+    let fx = (p.x - x0 as f32).clamp(0.0, 1.0);
+    let fy = (p.y - y0 as f32).clamp(0.0, 1.0);
+    let a = corner_height(map, x0, y0);
+    let b = corner_height(map, x0 + 1, y0);
+    let c = corner_height(map, x0 + 1, y0 + 1);
+    let d = corner_height(map, x0, y0 + 1);
+    if (a - c).abs() <= (b - d).abs() {
+        // split along a–c: triangles (a, b, c) and (a, c, d)
+        if fx >= fy {
+            a + (b - a) * fx + (c - b) * fy
+        } else {
+            a + (c - d) * fx + (d - a) * fy
+        }
+    } else if fx + fy <= 1.0 {
+        // split along b–d: triangles (a, b, d) and (b, c, d)
+        a + (b - a) * fx + (d - a) * fy
+    } else {
+        c + (d - c) * (1.0 - fx) + (b - c) * (1.0 - fy)
+    }
+}
+
+/// Height of every tile corner ((w+1) × (h+1)).
 fn corner_heights(map: &Map) -> Vec<f32> {
     let (w, h) = (map.w as i32, map.h as i32);
     let mut heights = vec![0.0f32; ((w + 1) * (h + 1)) as usize];
     for cy in 0..=h {
         for cx in 0..=w {
-            let mut s = 0.0;
-            let mut n = 0.0;
-            let mut water = 0;
-            for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
-                let (x, y) = (cx + dx, cy + dy);
-                if map.in_bounds(x, y) {
-                    let t = map.tile(x, y);
-                    if t.terrain.is_water() {
-                        water += 1;
-                        s += t.height.min(-0.3);
-                    } else {
-                        s += t.height.max(0.05);
-                    }
-                    n += 1.0;
-                }
-            }
-            let mut v = if n > 0.0 { s / n } else { 0.0 };
-            if water as f32 == n {
-                v = v.min(-0.3);
-            }
-            heights[(cy * (w + 1) + cx) as usize] = v;
+            heights[(cy * (w + 1) + cx) as usize] = corner_height(map, cx, cy);
         }
     }
     heights
@@ -450,4 +491,38 @@ fn build_water(device: &wgpu::Device, map: &Map, heights: &[f32]) -> (wgpu::Buff
         usage: wgpu::BufferUsages::INDEX,
     });
     (vbuf, ibuf, idx.len() as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec2;
+
+    #[test]
+    fn surface_height_follows_the_mesh() {
+        // a hill tile next to low grass: the drawn surface (corner averages) is far
+        // below the tile's own height, and placement must follow the drawn surface
+        let mut map = Map::new(8, 8);
+        for (i, t) in map.tiles.iter_mut().enumerate() {
+            t.terrain = Terrain::Grass;
+            t.height = 0.3 + (i % 3) as f32 * 0.07;
+        }
+        let i = map.idx(4, 4);
+        map.tiles[i].terrain = Terrain::Hills;
+        map.tiles[i].height = 2.2;
+        for (cx, cy) in [(4, 4), (5, 4), (5, 5), (4, 5), (0, 0), (8, 8)] {
+            let s = surface_height(&map, Vec2::new(cx as f32, cy as f32));
+            assert!((s - corner_height(&map, cx, cy)).abs() < 1e-5, "corner {cx},{cy}");
+        }
+        let centre = Vec2::new(4.5, 4.5);
+        let drawn = surface_height(&map, centre);
+        assert!(map.height_at(centre) - drawn > 0.5, "tile-centre height floats above the mesh");
+        // continuous across tile edges and diagonals
+        for k in 0..200 {
+            let p = Vec2::new(1.0 + k as f32 * 0.031, 1.3 + k as f32 * 0.027);
+            let a = surface_height(&map, p);
+            let b = surface_height(&map, p + Vec2::splat(1e-3));
+            assert!((a - b).abs() < 0.01, "jump at {p}");
+        }
+    }
 }

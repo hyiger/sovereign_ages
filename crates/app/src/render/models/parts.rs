@@ -466,6 +466,7 @@ pub fn wings(b: &mut MeshBuilder, x: f32, y: f32, span: f32, chord: f32, col: u3
 }
 
 /// Gabled house block of size w×d with wall height h, roof colour `roof` (team mask `mask`).
+#[allow(clippy::too_many_arguments)]
 pub fn house(b: &mut MeshBuilder, c: Vec3, w: f32, d: f32, h: f32, wall: u32, roof: u32, mask: f32) {
     b.c(wall);
     b.block(c, v3(w, h, d));

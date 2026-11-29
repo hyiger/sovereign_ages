@@ -5,6 +5,7 @@
 
 use super::models::{Instance, ModelId, ModelLib, MODE_FOLIAGE, MODE_GLINT};
 use super::util::{hash2, hashf, srgb, DynBuffer};
+use super::terrain::surface_height;
 use glam::{Vec2, Vec3};
 use sovereign_sim::prelude::*;
 
@@ -101,8 +102,8 @@ impl Decor {
                             }
                         };
                         let scale = 0.8 + hashf(x, y, s * 13) * 0.45;
-                        let ground = map.height_at(p).max(0.04);
-                        let mut inst = Instance::new(Vec3::new(p.x, ground - 0.02, p.y), hashf(x, y, s * 17) * 6.283, scale, col);
+                        let ground = surface_height(map, p).max(0.04);
+                        let mut inst = Instance::new(Vec3::new(p.x, ground - 0.02, p.y), hashf(x, y, s * 17) * std::f32::consts::TAU, scale, col);
                         inst.params[2] = 0.6 + hashf(x, y, s * 19) * 0.6;
                         inst.params[3] = MODE_FOLIAGE;
                         buckets[slot][ci].push(inst);
@@ -111,23 +112,23 @@ impl Decor {
                 match tile.deposit {
                     Some(DepositKind::Ore) if !occupied => {
                         let slot = 7 + (h % 3) as usize;
-                        let ground = map.height_at(center).max(0.04);
+                        let ground = surface_height(map, center).max(0.04);
                         let fleck = [srgb(0xb0703a), srgb(0x9a8a7a), srgb(0x6a4a3a)][(h >> 4) as usize % 3];
                         let inst =
-                            Instance::new(Vec3::new(center.x, ground - 0.03, center.y), hashf(x, y, 23) * 6.283, 1.0 + hashf(x, y, 29) * 0.35, fleck);
+                            Instance::new(Vec3::new(center.x, ground - 0.03, center.y), hashf(x, y, 23) * std::f32::consts::TAU, 1.0 + hashf(x, y, 29) * 0.35, fleck);
                         buckets[slot][ci].push(inst);
                     }
                     Some(DepositKind::Oil) if !occupied => {
-                        let ground = map.height_at(center).max(0.04);
+                        let ground = surface_height(map, center).max(0.04);
                         let inst =
-                            Instance::new(Vec3::new(center.x, ground, center.y), hashf(x, y, 31) * 6.283, 1.0 + hashf(x, y, 37) * 0.2, Vec3::ONE);
+                            Instance::new(Vec3::new(center.x, ground, center.y), hashf(x, y, 31) * std::f32::consts::TAU, 1.0 + hashf(x, y, 37) * 0.2, Vec3::ONE);
                         buckets[10][ci].push(inst);
                     }
                     Some(DepositKind::Rare(r)) if !occupied => {
-                        let ground = map.height_at(center).max(0.04);
+                        let ground = surface_height(map, center).max(0.04);
                         let mut inst = Instance::new(
                             Vec3::new(center.x, ground - 0.01, center.y),
-                            hashf(x, y, 41) * 6.283,
+                            hashf(x, y, 41) * std::f32::consts::TAU,
                             1.2,
                             srgb(RARE_COLORS[r as usize % RARE_COLORS.len()]),
                         );

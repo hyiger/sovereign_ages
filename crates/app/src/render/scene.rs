@@ -1,5 +1,12 @@
 //! Per-frame instance building (entities, projectiles, ghosts, overlays) and
 //! the instanced model pipelines (opaque, alpha-to-coverage, shadow).
+//!
+//! Fog of war: own/allied entities are drawn live; other units only while
+//! `fog::is_entity_visible`; other buildings live while visible, otherwise as
+//! last seen (`FogMemory`: never-seen ones stay hidden, ones destroyed out of
+//! sight linger until their site is seen again, no health/smoke/progress leaks).
+//! Models standing on never-explored tiles are culled on the GPU (decor too).
+//! Everything on the ground is placed with `terrain::surface_height`, the drawn surface.
 
 use super::decor::Decor;
 use super::effects::Effects;
@@ -7,11 +14,14 @@ use super::models::*;
 use super::overlay::*;
 use super::util::{srgb, srgb_u8, DynBuffer};
 use super::{PlacementGhost, SceneParams};
-use crate::camera::{entity_base, ground_height, is_visible_to, to_render, AIR_HEIGHT, WATER_LEVEL};
+use super::terrain::surface_height;
+use crate::camera::{building_base, entity_base, ground_height, is_friendly_to, sees_all, to_render, AIR_HEIGHT, WATER_LEVEL};
 use crate::gpu::{DEPTH_FORMAT, MSAA};
 use glam::{Vec2, Vec3};
 use sovereign_sim::prelude::*;
 use sovereign_sim::systems::combat::Projectile;
+use sovereign_sim::systems::fog;
+use std::collections::HashMap;
 use std::ops::Range;
 
 pub struct ModelRenderer {
@@ -168,6 +178,101 @@ pub struct SceneBuilder {
     pub opaque: Vec<Vec<Instance>>,
     pub trans: Vec<Vec<Instance>>,
     selected: Vec<bool>,
+    memory: FogMemory,
+}
+
+/// What the viewer last saw of a non-allied building.
+#[derive(Clone, Copy, Debug)]
+struct SeenBuilding {
+    bt: BuildingTypeId,
+    owner: PlayerId,
+    era: u8,
+    pos: Vec2,
+    origin: IVec2,
+    /// Construction progress when last seen (None = finished).
+    progress: Option<f32>,
+}
+
+impl SeenBuilding {
+    fn of(world: &World, bt: BuildingTypeId, e: &Entity) -> Self {
+        let b = e.b();
+        SeenBuilding {
+            bt,
+            owner: e.owner,
+            era: world.players.get(e.owner as usize).map_or(0, |p| p.era),
+            pos: e.pos,
+            origin: b.origin,
+            progress: (!b.constructed).then_some(b.build_progress),
+        }
+    }
+}
+
+/// Fog-of-war memory: non-allied buildings are drawn as they were last seen
+/// while fog hides them (never-seen ones are not drawn at all, ones destroyed out
+/// of sight linger until the spot is seen again). No live state (health,
+/// construction, smoke) leaks through.
+#[derive(Default)]
+struct FogMemory {
+    viewer: Option<PlayerId>,
+    seen: HashMap<EntityId, SeenBuilding>,
+}
+
+/// How an on-map entity is shown to the viewer this frame.
+#[derive(Debug)]
+enum Shown {
+    /// Live state (own/allied, or currently visible).
+    Live,
+    /// Hidden by fog: draw this remembered snapshot instead.
+    Remembered(SeenBuilding),
+    Hidden,
+}
+
+impl FogMemory {
+    /// Start a frame: forget everything when the viewer changed or sees the whole map.
+    fn begin(&mut self, viewer: PlayerId, all_seen: bool) {
+        if all_seen || self.viewer != Some(viewer) {
+            self.seen.clear();
+            self.viewer = Some(viewer);
+        }
+    }
+
+    /// Classify an on-map entity and refresh the memory of visible buildings.
+    fn observe(&mut self, world: &World, defs: &Defs, viewer: PlayerId, all_seen: bool, e: &Entity) -> Shown {
+        if all_seen || is_friendly_to(world, viewer, e) {
+            if e.is_building() && !self.seen.is_empty() {
+                // captured by the viewer's team: live from now on
+                self.seen.remove(&e.id);
+            }
+            return Shown::Live;
+        }
+        let visible = fog::is_entity_visible(defs, world, viewer, e);
+        match e.kind {
+            EntityKind::Building(bt) if visible => {
+                self.seen.insert(e.id, SeenBuilding::of(world, bt, e));
+                Shown::Live
+            }
+            EntityKind::Building(_) => self.seen.get(&e.id).copied().map_or(Shown::Hidden, Shown::Remembered),
+            EntityKind::Unit(_) if visible => Shown::Live,
+            EntityKind::Unit(_) => Shown::Hidden,
+        }
+    }
+
+    /// Remembered buildings that no longer exist (destroyed or removed out of
+    /// sight): calls `draw` for each while its site stays hidden, and forgets
+    /// it once the viewer sees the site again.
+    fn ghosts(&mut self, world: &World, defs: &Defs, viewer: PlayerId, mut draw: impl FnMut(&SeenBuilding)) {
+        self.seen.retain(|id, s| {
+            if world.entities.get(*id).is_some_and(|e| !e.dead && e.is_building()) {
+                return true; // still standing: handled by `observe`
+            }
+            let Some(bd) = defs.buildings.get(s.bt.idx()) else { return false };
+            if Map::footprint_tiles(s.origin, bd.footprint).any(|t| world.fog.visible(viewer, t)) {
+                return false;
+            }
+            draw(s);
+            true
+        });
+    }
 }
 
 pub struct FrameInfo {
@@ -198,6 +303,31 @@ fn health_color(f: f32) -> Vec3 {
     }
 }
 
+/// Height for a flat ground decal of radius `r` centred at `c`: above the drawn
+/// terrain everywhere under it, so slopes do not swallow part of a ring.
+fn decal_height(world: &World, c: Vec2, r: f32) -> f32 {
+    let mut h = ground_height(world, c);
+    for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)] {
+        h = h.max(ground_height(world, c + Vec2::new(dx, dy) * r));
+    }
+    h + 0.05
+}
+
+/// Selection / hover outline (rounded square) around a building footprint.
+fn building_ring(out: &mut Vec<OInst>, world: &World, base: Vec3, fp: f32, team: Vec3, selected: bool, hover: bool) {
+    if !selected && !hover {
+        return;
+    }
+    let half = fp * 0.5 + 0.18;
+    let y = decal_height(world, Vec2::new(base.x, base.z), half * 1.4).max(base.y + 0.1);
+    let rc = Vec3::new(base.x, y, base.z);
+    if selected {
+        ring(out, rc, half, team * 1.2 + Vec3::splat(0.08), 0.95, 0.9, 1.0);
+    } else {
+        ring(out, rc, half, Vec3::ONE, 0.6, 0.93, 1.0);
+    }
+}
+
 fn ring(out: &mut Vec<OInst>, c: Vec3, r: f32, col: Vec3, alpha: f32, inner: f32, square: f32) {
     out.push(OInst {
         pos_kind: [c.x, c.y, c.z, K_RING],
@@ -217,6 +347,53 @@ fn bar(out: &mut Vec<OInst>, c: Vec3, half_w: f32, half_h: f32, fill: f32, col: 
 }
 
 impl SceneBuilder {
+    /// Drop the fog-of-war memory (new match).
+    pub fn forget(&mut self) {
+        self.memory.seen.clear();
+        self.memory.viewer = None;
+    }
+
+    /// Model instance for a building of type `bt` centred at `pos`. Returns
+    /// (model, instance, base position, scaled height, footprint size in tiles).
+    #[allow(clippy::too_many_arguments)]
+    fn building_instance(
+        world: &World,
+        defs: &Defs,
+        lib: &ModelLib,
+        bt: BuildingTypeId,
+        era: u8,
+        pos: Vec2,
+        origin: IVec2,
+        progress: Option<f32>,
+        team: Vec3,
+    ) -> (ModelId, Instance, Vec3, f32, f32) {
+        let bd = defs.building(bt);
+        let model = lib.building(bt, era);
+        let info = lib.info(model);
+        let fp = bd.footprint.0.max(bd.footprint.1) as f32;
+        let s = if info.footprint > 0.0 { fp / info.footprint } else { 1.0 };
+        let yaw = if info.key == "dock" { dock_yaw(world, origin, bd.footprint) } else { 0.0 };
+        let base = building_base(world, bd.footprint, pos);
+        let mut inst = Instance::new(base, yaw, s, team);
+        if let Some(p) = progress {
+            inst.params[0] = info.height * p.clamp(0.03, 1.0);
+        }
+        (model, inst, base, info.height * s, fp)
+    }
+
+    /// Draw a building as remembered by the fog of war (model and selection ring only).
+    #[allow(clippy::too_many_arguments)]
+    fn remembered(&mut self, world: &World, defs: &Defs, lib: &ModelLib, ov: &mut OverlayBatches, s: &SeenBuilding, selected: bool, hover: bool) {
+        if s.bt.idx() >= defs.buildings.len() {
+            return;
+        }
+        let team = team_color(world, s.owner);
+        let (model, mut inst, base, _, fp) = Self::building_instance(world, defs, lib, s.bt, s.era, s.pos, s.origin, s.progress, team);
+        inst.color[3] = if hover { 0.45 } else { 0.0 };
+        self.opaque[model as usize].push(inst);
+        building_ring(&mut ov.decals, world, base, fp, team, selected, hover);
+    }
+
     fn reset(&mut self, n: usize) {
         if self.opaque.len() != n {
             self.opaque = vec![Vec::new(); n];
@@ -256,15 +433,25 @@ impl SceneBuilder {
         }
         // bars and rings keep a roughly constant on-screen size
         let px = fi.units_per_px.clamp(0.004, 0.2);
-        let bar_h = (3.0 * px).clamp(0.035, 0.3);
+        let bar_h = (3.0 * px).clamp(0.035, 0.22);
         let flag_model = lib.must("flag");
+        let all_seen = sees_all(world, viewer);
+        self.memory.begin(viewer, all_seen);
 
         for e in world.entities.iter() {
-            if !e.on_map() || !is_visible_to(world, defs, viewer, e) {
+            if !e.on_map() {
                 continue;
             }
             let selected = self.selected.get(e.id.index as usize).copied().unwrap_or(false);
             let hover = hovered == Some(e.id);
+            match self.memory.observe(world, defs, viewer, all_seen, e) {
+                Shown::Live => {}
+                Shown::Remembered(s) => {
+                    self.remembered(world, defs, lib, ov, &s, selected, hover);
+                    continue;
+                }
+                Shown::Hidden => continue,
+            }
             let pos = e.prev_pos.lerp(e.pos, alpha);
             let base = entity_base(world, defs, e, pos);
             let team = team_color(world, e.owner);
@@ -332,13 +519,15 @@ impl SceneBuilder {
                     self.opaque[model as usize].push(inst);
 
                     // overlays
+                    let r = ud.radius.max(0.28) * 1.3 + 0.08;
                     let ring_y = match ud.domain {
                         Domain::Air => ground_height(world, pos) + 0.05,
                         Domain::Water => WATER_LEVEL + 0.04,
+                        // only rings need the slope-proof height (it samples the terrain)
+                        Domain::Land if selected || hover => decal_height(world, pos, r),
                         Domain::Land => base.y + 0.05,
                     };
                     let rc = Vec3::new(base.x, ring_y, base.z);
-                    let r = ud.radius.max(0.28) * 1.3 + 0.08;
                     if ud.domain == Domain::Air {
                         ov.decals.push(OInst {
                             pos_kind: [rc.x, rc.y, rc.z, K_DISC],
@@ -354,20 +543,17 @@ impl SceneBuilder {
                     }
                     if selected || hp_frac < 0.999 {
                         let top = p.y + info.height.max(0.5) + 0.22;
-                        let hw = (16.0 * px).clamp(0.22, 1.2) * if ud.pop > 1 { 1.3 } else { 1.0 };
+                        // capped so zoomed-out armies are not buried under their own bars
+                        let hw = (16.0 * px).clamp(0.22, 0.8) * if ud.pop > 1 { 1.3 } else { 1.0 };
                         bar(&mut ov.top, Vec3::new(p.x, top, p.z), hw, bar_h, hp_frac, health_color(hp_frac));
                     }
                 }
                 EntityKind::Building(bt) => {
-                    let bd = defs.building(bt);
                     let era = world.players.get(e.owner as usize).map_or(0, |p| p.era);
-                    let model = lib.building(bt, era);
-                    let info = lib.info(model);
-                    let fp = bd.footprint.0.max(bd.footprint.1) as f32;
-                    let s = if info.footprint > 0.0 { fp / info.footprint } else { 1.0 };
                     let bs = e.b();
-                    let yaw = if info.key == "dock" { dock_yaw(world, bs.origin, bd.footprint) } else { 0.0 };
-                    let mut inst = Instance::new(base, yaw, s, team);
+                    let progress = (!bs.constructed).then_some(bs.build_progress);
+                    let (model, mut inst, base, height, fp) =
+                        Self::building_instance(world, defs, lib, bt, era, pos, bs.origin, progress, team);
                     inst.color[3] = if hover {
                         0.45
                     } else if selected {
@@ -375,24 +561,15 @@ impl SceneBuilder {
                     } else {
                         0.0
                     };
-                    if !bs.constructed {
-                        inst.params[0] = info.height * bs.build_progress.clamp(0.03, 1.0);
-                    }
                     self.opaque[model as usize].push(inst);
 
                     // smoke from badly damaged buildings
                     if bs.constructed && hp_frac < 0.5 {
-                        let top = base + Vec3::Y * info.height * s * 0.7;
+                        let top = base + Vec3::Y * height * 0.7;
                         effects.burning(top, (0.6 - hp_frac) * 2.0, fi.dt);
                     }
-                    let half = fp * 0.5 + 0.18;
-                    let rc = base + Vec3::Y * 0.1;
-                    if selected {
-                        ring(&mut ov.decals, rc, half, team * 1.2 + Vec3::splat(0.08), 0.95, 0.9, 1.0);
-                    } else if hover {
-                        ring(&mut ov.decals, rc, half, Vec3::ONE, 0.6, 0.93, 1.0);
-                    }
-                    let top = base.y + info.height * s + 0.35;
+                    building_ring(&mut ov.decals, world, base, fp, team, selected, hover);
+                    let top = base.y + height + 0.35;
                     let hw = (fp * 0.32).max((22.0 * px).clamp(0.3, 2.2));
                     let mut y = top;
                     if selected || hp_frac < 0.999 {
@@ -426,10 +603,18 @@ impl SceneBuilder {
             }
         }
 
+        // remembered buildings that no longer exist (destroyed or removed out of
+        // sight) stay on the map until the viewer sees their site again
+        if !self.memory.seen.is_empty() {
+            let mut memory = std::mem::take(&mut self.memory);
+            memory.ghosts(world, defs, viewer, |s| self.remembered(world, defs, lib, ov, s, false, false));
+            self.memory = memory;
+        }
+
         // projectiles
         let tick_dt = 1.0 / defs.rules.ticks_per_second.max(1) as f32;
         for pr in &world.projectiles {
-            if !world.fog.visible(viewer, Map::tile_of(pr.pos)) {
+            if !all_seen && !world.fog.visible(viewer, Map::tile_of(pr.pos)) {
                 continue;
             }
             self.projectile(world, defs, lib, effects, ov, pr, alpha, tick_dt, fi.dt);
@@ -447,7 +632,7 @@ impl SceneBuilder {
                 let s = if info.footprint > 0.0 { fp / info.footprint } else { 1.0 };
                 let mut h = 0.0;
                 for tt in Map::footprint_tiles(g.origin, bd.footprint) {
-                    h += world.map.height_at(Map::center(tt));
+                    h += surface_height(&world.map, Map::center(tt));
                 }
                 let h = (h / (bd.footprint.0 as f32 * bd.footprint.1 as f32).max(1.0)).max(WATER_LEVEL);
                 let yaw = if info.key == "dock" { dock_yaw(world, g.origin, bd.footprint) } else { 0.0 };
@@ -467,7 +652,7 @@ impl SceneBuilder {
                         srgb(0xffa030)
                     };
                     let c = Map::center(tt);
-                    let y = ground_height(world, c) + 0.05;
+                    let y = decal_height(world, c, 0.5);
                     ov.decals.push(OInst {
                         pos_kind: [c.x, y, c.y, K_TILE],
                         size: [0.48, 0.48, 0.0, 0.0],
@@ -606,4 +791,76 @@ pub fn dock_yaw(world: &World, origin: IVec2, fp: (u8, u8)) -> f32 {
     let a = acc.y.atan2(acc.x);
     let snapped = (a / std::f32::consts::FRAC_PI_2).round() * std::f32::consts::FRAC_PI_2;
     -snapped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sovereign_sim::systems::fog::{EXPLORED, UNEXPLORED, VISIBLE};
+
+    /// Player 0 looks at a building of player 1 on a 32×32 map.
+    fn setup() -> (Defs, World, EntityId) {
+        let defs = sovereign_sim::data::load_embedded();
+        let mut world = World::new_flat(&defs, 32, 32, 2);
+        world.fog.reveal_all = false;
+        let bt = defs.buildings.iter().position(|b| !b.is_city).map(|i| BuildingTypeId(i as u16)).unwrap();
+        let id = world.spawn_building(&defs, 1, bt, IVec2::new(10, 10), true);
+        (defs, world, id)
+    }
+
+    fn set_fog(world: &mut World, v: u8) {
+        for x in world.fog.vis[0].iter_mut() {
+            *x = v;
+        }
+    }
+
+    #[test]
+    fn enemy_buildings_are_remembered_not_leaked() {
+        let (defs, mut world, id) = setup();
+        let mut mem = FogMemory::default();
+        let look = |mem: &mut FogMemory, world: &World| {
+            mem.begin(0, false);
+            mem.observe(world, &defs, 0, false, world.entities.get(id).unwrap())
+        };
+        // explored but never seen: not drawn at all
+        set_fog(&mut world, EXPLORED);
+        assert!(matches!(look(&mut mem, &world), Shown::Hidden));
+        // seen once (finished)
+        set_fog(&mut world, VISIBLE);
+        assert!(matches!(look(&mut mem, &world), Shown::Live));
+        // fogged again while its owner changes it: the snapshot stays as seen
+        set_fog(&mut world, EXPLORED);
+        world.entities.get_mut(id).unwrap().b_mut().constructed = false;
+        match look(&mut mem, &world) {
+            Shown::Remembered(s) => {
+                assert_eq!(s.owner, 1);
+                assert!(s.progress.is_none(), "remembered as finished");
+            }
+            other => panic!("expected a remembered building, got {other:?}"),
+        }
+        // destroyed out of sight: the ghost lingers until the site is seen again
+        world.kill(id, Some(0));
+        world.cleanup_dead(&defs);
+        let mut drawn = 0;
+        mem.ghosts(&world, &defs, 0, |_| drawn += 1);
+        assert_eq!(drawn, 1);
+        set_fog(&mut world, VISIBLE);
+        drawn = 0;
+        mem.ghosts(&world, &defs, 0, |_| drawn += 1);
+        assert_eq!(drawn, 0);
+        assert!(mem.seen.is_empty(), "forgotten once the site is seen empty");
+    }
+
+    #[test]
+    fn spectators_and_reveal_see_everything_live() {
+        let (defs, mut world, id) = setup();
+        set_fog(&mut world, UNEXPLORED);
+        let mut mem = FogMemory::default();
+        let e = world.entities.get(id).unwrap().clone();
+        assert!(matches!(mem.observe(&world, &defs, 0, false, &e), Shown::Hidden));
+        assert!(matches!(mem.observe(&world, &defs, 1, false, &e), Shown::Live), "owner");
+        assert!(matches!(mem.observe(&world, &defs, 7, sees_all(&world, 7), &e), Shown::Live), "spectator slot");
+        world.fog.reveal_all = true;
+        assert!(matches!(mem.observe(&world, &defs, 0, sees_all(&world, 0), &e), Shown::Live), "reveal map");
+    }
 }

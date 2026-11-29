@@ -33,10 +33,17 @@ fn fog_vis(xz: vec2<f32>) -> f32 {
     return select(v * 1.0, mix(0.5, 1.0, (v - 0.5) * 2.0), v >= 0.5);
 }
 
-// Apply fog of war: unexplored ground fades to a deep slate rather than pure black.
+// Apply fog of war: explored-but-unseen land is dimmed and desaturated (the
+// "remembered" map), unexplored land fades to a deep slate rather than pure black.
 fn apply_fog(col: vec3<f32>, xz: vec2<f32>) -> vec3<f32> {
     let v = fog_vis(xz);
-    return col * v + vec3<f32>(0.010, 0.013, 0.020) * (1.0 - v);
+    let slate = vec3<f32>(0.010, 0.013, 0.020);
+    let lum = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let remembered = mix(vec3<f32>(lum), col, 0.5) * 0.4 + slate * 0.3;
+    if (v >= 0.5) {
+        return mix(remembered, col, (v - 0.5) * 2.0);
+    }
+    return mix(slate, remembered, v * 2.0);
 }
 
 // Shadow factor (1 = lit) with a 3x3 PCF kernel.

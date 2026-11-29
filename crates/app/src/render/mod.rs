@@ -92,6 +92,8 @@ struct WorldRes {
     /// Real time of the last decoration rebuild (rebuilds are throttled).
     decor_time: f32,
     bind_group: wgpu::BindGroup,
+    /// Shadow-pass bind group (globals + fog texture, so unexplored decor casts no shadows).
+    shadow_bg: wgpu::BindGroup,
 }
 
 pub struct Renderer {
@@ -104,7 +106,7 @@ pub struct Renderer {
     globals: wgpu::Buffer,
     lin_sampler: wgpu::Sampler,
     shadow: shadow::ShadowMap,
-    shadow_bg: wgpu::BindGroup,
+    shadow_layout: wgpu::BindGroupLayout,
     terrain_pipes: TerrainPipelines,
     models: models::ModelLib,
     model_pipes: scene::ModelRenderer,
@@ -173,18 +175,13 @@ impl Renderer {
                 },
             ],
         });
-        let shadow_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("shadow-bgl"), entries: &[uniform_entry] });
+        let shadow_layout = device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("shadow-bgl"), entries: &[uniform_entry, tex_entry(1)] });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
             size: std::mem::size_of::<Globals>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
-        let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow-bg"),
-            layout: &shadow_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }],
         });
         let lin_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear-sampler"),
@@ -209,7 +206,7 @@ impl Renderer {
             globals,
             lin_sampler,
             shadow: shadow::ShadowMap::new(device),
-            shadow_bg,
+            shadow_layout,
             models,
             effects: effects::Effects::new(),
             builder: scene::SceneBuilder::default(),
@@ -239,7 +236,17 @@ impl Renderer {
             let terrain = TerrainRenderer::new(&gpu.device, &gpu.queue, &world.map);
             let decor = decor::Decor::new(&gpu.device, &gpu.queue, &world.map, &self.models);
             let bind_group = self.make_bind_group(&gpu.device, &terrain);
-            self.world = Some(WorldRes { key, terrain, decor, decor_time: now, bind_group });
+            let shadow_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow-bg"),
+                layout: &self.shadow_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&terrain.fog_view) },
+                ],
+            });
+            self.world = Some(WorldRes { key, terrain, decor, decor_time: now, bind_group, shadow_bg });
+            // a new match: forget what the previous one's fog of war remembered
+            self.builder.forget();
         } else if let Some(w) = self.world.as_mut() {
             // buildings placed/destroyed: re-cull deposits under footprints
             // (throttled: at most once a second, the buffer is reused)
@@ -319,7 +326,9 @@ impl Renderer {
                 vlo = vlo.min(p);
                 vhi = vhi.max(p);
             }
-            let fi = scene::FrameInfo { dt, units_per_px: 1.0 / px_per_unit.max(1e-3), view_lo: vlo, view_hi: vhi };
+            // overlay sizes (bars, rings) are authored in points so they keep their size on Retina displays
+            let ppp = if ui.pixels_per_point.is_finite() { ui.pixels_per_point.clamp(1.0, 4.0) } else { 1.0 };
+            let fi = scene::FrameInfo { dt, units_per_px: ppp / px_per_unit.max(1e-3), view_lo: vlo, view_hi: vhi };
             self.batches.clear();
             let ghost = sp.placement.or(self.overrides.placement);
             let hovered = sp.hovered.or(self.overrides.hovered);
@@ -356,7 +365,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(0, &self.shadow_bg, &[]);
+            pass.set_bind_group(0, &wr.shadow_bg, &[]);
             self.model_pipes.draw_shadow(&mut pass, &self.models, Some((&wr.decor, slo, shi)));
         }
 
