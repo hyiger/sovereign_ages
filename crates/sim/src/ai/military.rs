@@ -82,8 +82,12 @@ pub struct ArmyState {
     pub failed_waves: u32,
     /// Enemy fighters were seen in our land until this time.
     pub alarm_until: f32,
-    /// Desired composition weights per military line (sum 1 over land lines).
+    /// Desired composition weights per military line among the lines our
+    /// buildings can train now (sum 1).
     pub wanted: Vec<(UnitLineId, f32)>,
+    /// The same over every line of the era (drives which military buildings to add).
+    #[serde(default)]
+    pub ideal: Vec<(UnitLineId, f32)>,
     pub wanted_time: f32,
     /// A fleet is worth building on this map.
     pub navy_wanted: bool,
@@ -257,10 +261,33 @@ pub fn plan_composition(ctx: &Ctx, brain: &mut AiBrain) {
             }
         }
     };
-    let navy_share = if brain.army.navy_wanted { ctx.prm.navy_share.max(if brain.army.needs_water { 0.3 } else { 0.0 }) } else { 0.0 };
+    // ships only once a dock stands (some coasts have no site inside our borders)
+    let has_dock = ctx.v.count_built(ctx.ids.dock) > 0;
+    let navy_share = if brain.army.navy_wanted && has_dock {
+        ctx.prm.navy_share.max(if brain.army.needs_water { 0.3 } else { 0.0 })
+    } else {
+        0.0
+    };
+    let (raw_land, raw_navy) = (land.clone(), navy.clone());
     norm(&mut land, 1.0 - navy_share);
     norm(&mut navy, navy_share);
     land.extend(navy);
+    land.retain(|x| x.1 > 1e-4);
+    brain.army.ideal = land;
+    // what we can train now: the same weights restricted to lines of our buildings
+    let mut can: Vec<bool> = vec![false; defs.unit_lines.len()];
+    for b in ctx.v.blds.iter().filter(|b| b.constructed) {
+        for l in &defs.building_trains[b.bt.idx()] {
+            can[l.idx()] = true;
+        }
+    }
+    let mut land: Vec<(UnitLineId, f32)> = raw_land.into_iter().filter(|x| can[x.0.idx()]).collect();
+    let mut navy: Vec<(UnitLineId, f32)> = raw_navy.into_iter().filter(|x| can[x.0.idx()]).collect();
+    let navy_share = if land.is_empty() { 1.0 } else { navy_share };
+    norm(&mut land, 1.0 - navy_share);
+    norm(&mut navy, navy_share);
+    land.extend(navy);
+    land.retain(|x| x.1 > 1e-4);
     brain.army.wanted = land;
 }
 
@@ -399,7 +426,7 @@ pub fn train(ctx: &mut Ctx, brain: &mut AiBrain) {
             let bud = budget(ctx);
             let pick = cands.iter().find_map(|&(d, l)| {
                 let (_, cost, pop) = ctx.line_cost(l)?;
-                (d > 0.35 && affords(&bud, &cost) && ctx.pop_room - hold >= pop as i32).then_some((l, cost, pop))
+                (d > 0.0 && affords(&bud, &cost) && ctx.pop_room - hold >= pop as i32).then_some((l, cost, pop))
             });
             if mil_pop >= ceiling {
                 break;
@@ -555,6 +582,25 @@ pub fn defend(ctx: &mut Ctx, brain: &mut AiBrain) {
     let intr: Vec<usize> = (0..ctx.v.foes.len()).filter(|&i| ctx.v.foes[i].fighter && ctx.v.foes[i].intruder).collect();
     brain.army.defenders.retain(|id| ctx.v.unit_index(*id).is_some());
     if intr.is_empty() {
+        // attacked by something we cannot see (an UnderAttack notice, civilians being hit
+        // in our land): send a few home units to look
+        let recent = ctx.p.last_under_attack.is_some_and(|t| ctx.now - t < 4.0);
+        let hit = ctx
+            .v
+            .units
+            .iter()
+            .filter(|u| u.class.is_civilian() && u.since_combat < 2.0 && ctx.owner(Map::tile_of(u.pos)) == ctx.me)
+            .map(|u| u.pos)
+            .next();
+        if let (true, Some(spot)) = (recent || hit.is_some(), hit) {
+            let mut pool = home_units(ctx, brain, false);
+            pool.retain(|&i| !ctx.is_busy(i) && ctx.v.units[i].job == Job::Idle && ctx.v.units[i].pos.distance(spot) < 50.0);
+            pool.sort_by(|&a, &b| ctx.v.units[a].pos.distance(spot).total_cmp(&ctx.v.units[b].pos.distance(spot)).then(a.cmp(&b)));
+            pool.truncate(4);
+            order_move(ctx, &pool, spot, true, 4.0);
+            brain.army.alarm_until = ctx.now + 10.0;
+            return;
+        }
         if ctx.now > brain.army.alarm_until {
             // all clear: let sheltered workers out, defenders go home
             let shelters: Vec<EntityId> = ctx

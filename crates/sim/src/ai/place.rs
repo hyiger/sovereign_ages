@@ -22,8 +22,9 @@ pub enum SiteKind {
     Camp,
     /// Must cover a deposit of this kind.
     Deposit(DepositKind),
-    /// Coastal with fish in reach.
-    Dock,
+    /// Coastal; with `true` fish must be in reach (fishing docks), otherwise any
+    /// sizable water will do (transport and navy).
+    Dock(bool),
     /// Defensive building toward a direction (anchor is the point to guard).
     Guard,
 }
@@ -151,8 +152,8 @@ fn score(ctx: &Ctx, req: &SiteReq, o: IVec2, relaxed: bool) -> Option<f32> {
             Some(n.min(16.0) * 2.0 - d * 0.6)
         }
         SiteKind::Deposit(_) => Some(-d),
-        SiteKind::Dock => {
-            // touches a sizable body of water and has fish in reach
+        SiteKind::Dock(need_fish) => {
+            // touches a sizable body of water (and has fish in reach)
             let (w, h) = (fp.0 as i32, fp.1 as i32);
             let mut body = 0u16;
             let mut consider = |x: i32, y: i32| {
@@ -173,7 +174,7 @@ fn score(ctx: &Ctx, req: &SiteReq, o: IVec2, relaxed: bool) -> Option<f32> {
                 return None;
             }
             let fish = ctx.map.fish.around(o, fp, 9) as f32;
-            if fish < 1.0 {
+            if fish < 1.0 && need_fish {
                 return None;
             }
             Some(fish.min(8.0) * 3.0 - d * 0.5)
@@ -187,7 +188,7 @@ pub fn find_site(ctx: &Ctx, req: SiteReq) -> Option<IVec2> {
     let a = Map::tile_of(req.anchor) - IVec2::new(fp.0 as i32 / 2, fp.1 as i32 / 2);
     let gaps: &[(i32, bool)] = match req.kind {
         SiteKind::Farm => &[(1, false), (0, true)],
-        SiteKind::Deposit(_) | SiteKind::Dock | SiteKind::Camp => &[(1, false), (0, true)],
+        SiteKind::Deposit(_) | SiteKind::Dock(_) | SiteKind::Camp => &[(1, false), (0, true)],
         _ => &[(1, false), (1, true), (0, true)],
     };
     for &(gap, relaxed) in gaps {

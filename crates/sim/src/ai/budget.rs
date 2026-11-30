@@ -70,17 +70,23 @@ fn shares(ctx: &Ctx, below_floor: bool, army_full: bool) -> [f32; CATS] {
     };
     let mut grow: f32 = 0.0;
     if want_city(ctx) {
-        grow += if pers == Personality::Expansionist { 0.32 } else { 0.22 };
+        let first = ctx.v.cities.len() < 2;
+        grow += match (pers == Personality::Expansionist, first) {
+            (true, true) => 0.45,
+            (false, true) => 0.35,
+            (true, false) => 0.32,
+            (false, false) => 0.22,
+        };
     }
     if ctx.prm.wonders && ctx.era() >= 1 {
-        grow += 0.12;
+        grow += if want_city(ctx) { 0.08 } else { 0.22 };
     }
     if want_capitol(ctx) {
         grow += 0.12;
     }
     let mut mil: f32 = match pers {
         Personality::Rusher => 0.30,
-        Personality::Builder => 0.14,
+        Personality::Builder => 0.18,
         _ => 0.22,
     };
     mil *= ctx.prm.army_mult;
@@ -150,8 +156,24 @@ pub fn refill(ctx: &mut Ctx, brain: &mut AiBrain, below_floor: bool, army_full: 
 /// Write the banks (and this think's goals) back after the think.
 pub fn store(ctx: &Ctx, brain: &mut AiBrain) {
     brain.banks.b = ctx.bank;
-    brain.banks.goal = ctx.goal;
+    for c in 0..CATS {
+        // a goal not renewed this think (module skipped, brief lapse) fades out
+        // instead of flushing minutes of savings at once
+        brain.banks.goal[c] = if ctx.goal[c].is_zero() {
+            let g = brain.banks.goal[c] * GOAL_DECAY;
+            if g.total() < 5.0 {
+                Res::ZERO
+            } else {
+                g
+            }
+        } else {
+            ctx.goal[c]
+        };
+    }
 }
+
+/// Per-think decay of a goal that was not renewed.
+const GOAL_DECAY: f32 = 0.93;
 
 impl<'a> Ctx<'a> {
     /// Spendable in a category: its bank plus the unclaimed pool, minus what it holds for a goal.
@@ -176,9 +198,9 @@ impl<'a> Ctx<'a> {
         super::view::affords(&(self.bank[cat as usize] + self.free), cost)
     }
 
-    /// Everything we have (emergencies).
+    /// Everything but the growth bank (emergencies).
     pub fn can_buy_any(&self, cost: &Res) -> bool {
-        super::view::affords(&self.avail, cost)
+        super::view::affords(&(self.avail - self.bank[Cat::Grow as usize]), cost)
     }
 
     /// Pay from a category: its bank first, then the pool, then the banks in `also`.
@@ -209,17 +231,18 @@ impl<'a> Ctx<'a> {
         self.pay(cat, cost, &[]);
     }
 
-    /// Emergency purchase: may also take from every other bank.
+    /// Emergency purchase: may also take from the other banks (never the
+    /// growth bank, whose city savings take minutes to build up).
     pub fn buy_any(&mut self, cat: Cat, cost: Res) {
-        self.pay(cat, cost, &[Cat::Grow, Cat::Mil, Cat::Eco, Cat::Tech]);
+        self.pay(cat, cost, &[Cat::Mil, Cat::Eco, Cat::Tech]);
     }
 
-    /// Army funds under attack: its own bank, the pool and the growth bank (expansion waits).
+    /// Army funds under attack: its own bank and the pool (the army's share is raised meanwhile).
     pub fn war_funds(&self) -> Res {
-        self.bank[Cat::Mil as usize] + self.bank[Cat::Grow as usize] + self.free
+        self.bank[Cat::Mil as usize] + self.free
     }
 
     pub fn buy_war(&mut self, cost: Res) {
-        self.pay(Cat::Mil, cost, &[Cat::Grow]);
+        self.pay(Cat::Mil, cost, &[]);
     }
 }

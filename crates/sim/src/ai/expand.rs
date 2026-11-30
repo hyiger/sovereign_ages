@@ -113,7 +113,14 @@ fn search(ctx: &Ctx, brain: &AiBrain) -> Option<IVec2> {
     foes.extend(ctx.v.foes.iter().filter(|f| f.kind_is_building()).map(|f| f.pos));
     let region = ctx.map.region_near(Map::tile_of(anchors[0]));
     let embark = movement::can_embark(ctx.defs, ctx.world, ctx.me);
-    let (r_lo, r_hi) = if homes.is_empty() { (0.0, 14.0) } else { (20.0, 34.0) };
+    // over water (transported builders) other islands may lie further out
+    let (r_lo, r_hi) = if homes.is_empty() {
+        (0.0, 14.0)
+    } else if embark && ctx.map.water_frac > 0.25 {
+        (20.0, 48.0)
+    } else {
+        (20.0, 34.0)
+    };
     let cities: Vec<Vec2> = ctx
         .world
         .entities
@@ -177,7 +184,9 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
         if ctx.v.workers.len() < 10 {
             return;
         }
-        if ctx.threatened {
+        // a serious incursion postpones settling
+        let threat: f32 = ctx.v.foes.iter().filter(|f| f.fighter && f.intruder).map(|f| f.power).sum();
+        if ctx.threatened && (threat > ctx.v.mil_power * 0.3 || ctx.prm.difficulty < crate::setup::Difficulty::Moderate) {
             return;
         }
     } else if !ctx.v.city_sites.is_empty() || ctx.v.workers.is_empty() {
@@ -199,6 +208,8 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
     let stale = now - brain.expand.site_time > 30.0;
     let site = match brain.expand.site {
         Some(o) if !stale && production::can_place(ctx.defs, ctx.world, ctx.me, city, o).is_ok() => Some(o),
+        // the last search found nothing: wait before scanning again
+        None if !stale && brain.expand.site_time > 0.0 => return,
         _ => {
             let s = search(ctx, brain);
             brain.expand.site = s;

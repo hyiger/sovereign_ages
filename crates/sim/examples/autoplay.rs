@@ -164,7 +164,7 @@ fn fmt_t(t: Option<f32>) -> String {
 }
 
 fn milestones(game: &Game) {
-    println!("   milestones (game minutes): player | diff/pers | era1 era2 era3 era4 era5 | city2 city3 | 1st wave waves raids | max mil | idle% maxidle | kills lost razed capt");
+    println!("   milestones (game minutes): player | diff/pers | era1 era2 era3 era4 era5 | city2 city3 | 1st wave waves raids | max mil | idle% maxidle | kills lost razed capt | sites placed/failed");
     for (i, b) in game.ai.iter().enumerate() {
         let Some(b) = b else { continue };
         let p = &game.world.players[i];
@@ -173,7 +173,7 @@ fn milestones(game: &Game) {
         let city = |k: usize| fmt_t(s.cities_reached.get(k).copied());
         let idle = if s.worker_sum > 0 { s.idle_worker_sum as f64 * 100.0 / s.worker_sum as f64 } else { 0.0 };
         println!(
-            "   P{} | {:?}/{:?} | {} {} {} {} {} | {} {} | {} {} {} | {} | {:.1}% {} | {} {} {} {}",
+            "   P{} | {:?}/{:?} | {} {} {} {} {} | {} {} | {} {} {} | {} | {:.1}% {} | {} {} {} {} | {}/{}",
             i,
             b.difficulty,
             b.personality,
@@ -193,7 +193,9 @@ fn milestones(game: &Game) {
             p.stats.units_killed,
             p.stats.units_lost,
             p.stats.buildings_razed,
-            p.stats.cities_captured
+            p.stats.cities_captured,
+            s.cities_placed,
+            s.site_failures
         );
     }
 }

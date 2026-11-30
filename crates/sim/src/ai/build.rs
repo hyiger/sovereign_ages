@@ -28,6 +28,9 @@ pub struct BuildState {
     pub blocked: Vec<(BuildingTypeId, f32)>,
     /// No mine site inside our borders: a tower toward an ore vein is wanted.
     pub need_ore_border: bool,
+    /// No dock site inside our borders: a tower toward the coast is wanted.
+    #[serde(default)]
+    pub need_coast_border: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -227,9 +230,10 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
         let island = brain.army.needs_water;
         let want = if island { want.max(1) } else { want };
         if docks < want {
-            let prio = if island { 8.0 } else { 6.0 };
+            // across water the dock is the way to every enemy (and to new land)
+            let prio = if island { 9.1 } else { 6.0 };
             for &ci in &ctx.v.cities {
-                out.push(Wish { bt: dock, prio, anchor: ctx.v.blds[ci].pos, kind: SiteKind::Dock, r_max: 22, builders: 1, critical: island });
+                out.push(Wish { bt: dock, prio, anchor: ctx.v.blds[ci].pos, kind: SiteKind::Dock(!island), r_max: 22, builders: 1, critical: island });
             }
         }
     }
@@ -275,7 +279,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
         }
     }
     // lines the army wants that we cannot train yet
-    for &(line, w) in &brain.army.wanted {
+    for &(line, w) in &brain.army.ideal {
         if w < 0.08 {
             continue;
         }
@@ -320,6 +324,29 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
                 break;
             }
         }
+        if brain.build.need_coast_border && ctx.v.count(Some(tower)) < 4 && ctx.v.count(ctx.ids.dock) == 0 {
+            // push borders toward the nearest large body of water
+            let ht = Map::tile_of(home_pos);
+            let mut best: Option<(f32, Vec2)> = None;
+            for dy in (-26..=26).step_by(2) {
+                for dx in (-26..=26).step_by(2) {
+                    let t = ht + glam::IVec2::new(dx, dy);
+                    let b = ctx.map.water_at(t);
+                    if b == 0 || ctx.map.water_size.get(b as usize).copied().unwrap_or(0) < 24 || ctx.owner(t) == ctx.me {
+                        continue;
+                    }
+                    let p = Map::center(t);
+                    let d = p.distance(home_pos);
+                    if best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, p));
+                    }
+                }
+            }
+            if let Some((_, coast)) = best {
+                let anchor = home_pos + (coast - home_pos) * 0.75;
+                out.push(Wish { bt: tower, prio: 7.5, anchor, kind: SiteKind::Guard, r_max: 7, builders: 1, critical: brain.army.needs_water });
+            }
+        }
         if brain.build.need_ore_border && ctx.v.count(Some(tower)) < 3 {
             // push borders toward the nearest ore vein outside our land
             if let Some(t) = ctx
@@ -359,7 +386,10 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
                 .copied()
                 .filter(|w| ctx.defs.building(*w).era <= era && ctx.v.count(Some(*w)) == 0)
                 .filter(|w| !ctx.world.entities.iter().any(|e| !e.dead && e.building_type() == Some(*w)))
-                .max_by_key(|w| ctx.defs.building(*w).era);
+                .min_by(|a, b| {
+                    let c = |w: &BuildingTypeId| ctx.world.building_cost(ctx.defs, ctx.me, *w).total();
+                    c(a).total_cmp(&c(b)).then(a.cmp(b))
+                });
             if let Some(w) = pick {
                 out.push(Wish { bt: w, prio: if ctx.prm.wonders { 4.2 } else { 2.5 }, anchor: home_pos, kind: SiteKind::Generic, r_max: 20, builders: 4, critical: false });
             }
@@ -373,7 +403,13 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
 pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
     let now = ctx.now;
     brain.build.blocked.retain(|(_, t)| *t > now);
-    let projects = ctx.v.blds.iter().filter(|b| !b.constructed && !ctx.defs.building(b.bt).is_city).count();
+    // long-running city and wonder foundations do not hold up ordinary construction
+    let projects = ctx
+        .v
+        .blds
+        .iter()
+        .filter(|b| !b.constructed && !ctx.defs.building(b.bt).is_city && ctx.defs.building(b.bt).category != crate::defs::BuildingCategory::Wonder)
+        .count();
     let max_projects = ctx.prm.max_projects + ctx.era() as usize / 3;
     let per_think = if ctx.prm.max_projects >= 3 { 2 } else { 1 };
     let list = wishes(ctx, brain);
@@ -395,7 +431,8 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
         let idle = ctx.v.workers.iter().any(|&i| ctx.v.units[i].job == Job::Idle);
         if !(ctx.can_buy(cat, &cost) || (w.critical && idle && ctx.can_buy_any(&cost))) {
             // save this category's bank for it rather than buying lesser buildings
-            if w.prio >= 5.0 {
+            // (growth projects — Capitol, wonders — always save: nothing else uses that bank)
+            if w.prio >= 5.0 || cat == Cat::Grow {
                 saving.push(cat as usize);
                 ctx.want(cat, cost);
             }
@@ -410,10 +447,16 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
             if Some(w.bt) == ctx.ids.mine {
                 brain.build.need_ore_border = true;
             }
+            if Some(w.bt) == ctx.ids.dock {
+                brain.build.need_coast_border = true;
+            }
             continue;
         };
         if Some(w.bt) == ctx.ids.mine {
             brain.build.need_ore_border = false;
+        }
+        if Some(w.bt) == ctx.ids.dock {
+            brain.build.need_coast_border = false;
         }
         let fp = ctx.defs.building(w.bt).footprint;
         let center = Map::footprint_center(origin, fp);

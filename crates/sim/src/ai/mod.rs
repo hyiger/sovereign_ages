@@ -230,27 +230,6 @@ fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
         economy::market(ctx, brain.stats.thinks as u32);
     }
     budget::store(ctx, brain);
-    if std::env::var("AI_WAVES").is_ok() && ctx.me == 0 {
-        if let Some(w) = &brain.army.wave {
-            let idx: Vec<usize> = w.units.iter().filter_map(|id| ctx.v.unit_index(*id)).collect();
-            let c = idx.iter().map(|i| ctx.v.units[*i].pos).sum::<glam::Vec2>() / idx.len().max(1) as f32;
-            let pw: f32 = idx.iter().map(|i| ctx.v.units[*i].power).sum();
-            let foes: f32 = ctx.v.foes.iter().filter(|f| f.fighter && f.pos.distance(c) < 16.0).map(|f| f.power).sum();
-            let tgt = ctx.world.entities.get(w.target).map(|e| (e.hp, e.owner));
-            let hostile = idx.iter().filter(|i| crate::systems::territory::is_hostile_tile(ctx.world, ctx.me, crate::map::Map::tile_of(ctx.v.units[**i].pos))).count();
-            let hp = idx.iter().map(|i| ctx.v.units[*i].hp).sum::<f32>() / idx.len().max(1) as f32;
-            let sup = idx.iter().filter(|i| ctx.v.units[**i].class == crate::defs::UnitClass::Supply).count();
-            let sg = idx.iter().filter(|i| ctx.v.units[**i].class == crate::defs::UnitClass::Siege).count();
-            let fighting = idx.iter().filter(|i| ctx.v.units[**i].has_target).count();
-            eprintln!("[t={:.0}] wave {:?} n={} power={:.0}/{:.0} dist={:.0} foes_near={:.0} target={:?} hostile={} hp={:.2} supply={} siege={} fighting={}", ctx.now, w.stage, idx.len(), pw, w.start_power, c.distance(w.target_pos), foes, tgt.map(|t| t.0 as i32), hostile, hp, sup, sg, fighting);
-        }
-    }
-    if std::env::var("AI_DEBUG").is_ok() && ctx.me == 0 && (ctx.now as u32) % 30 == 0 {
-        eprintln!(
-            "[t={:.0}] tg={:?} wrk={} res={:?}\n   bank={:?}\n   free={:?} hold={:?}\n   cmds={:?}",
-            ctx.now, ctx.tg, ctx.v.workers.len(), ctx.p.res, ctx.bank, ctx.free, ctx.hold, ctx.cmds
-        );
-    }
 }
 
 fn record_stats(ctx: &Ctx, brain: &mut AiBrain) {
