@@ -221,7 +221,9 @@ applied in `Mods::compute` for `Controller::Ai`; caps unchanged). The AI follows
 order (workers → farms/lumber/mine → barracks → academy → second city …),
 expands to new cities when the city limit allows, researches tracks, advances
 eras, builds counters to the enemy's army, defends its cities, and launches
-attack waves with siege at its target city. It uses only `Command`s.
+attack waves with siege at its target city. Its scout circles home, visits far
+points and stale enemy cities, then explores on its own (the Explore order). It
+uses only `Command`s.
 
 ## 11. Grand Campaign
 

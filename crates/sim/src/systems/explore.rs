@@ -30,8 +30,9 @@
 //! tile the unit can reach: exploring is done.
 //!
 //! Each candidate is scored (all factors multiply):
-//! * information gain: the share of a disc of the unit's sight radius around it
-//!   that is still unexplored, squared (deep, wholly unknown areas win);
+//! * information gain: the share of the tiles (within the map) of a disc of the
+//!   unit's sight radius around it that are still unexplored, squared (deep, wholly
+//!   unknown areas win; strips along the map edge count as much as open country);
 //! * path distance: `1 / (1 + d / (DIST_SIGHTS × sight))` (closer wins);
 //! * known land on the way: `1 / (1 + k / (KNOWN_SIGHTS × sight))`, `k` the part of
 //!   the path over explored tiles beyond the unit's own sight radius (walking over
@@ -479,7 +480,6 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], v
         }
         y += GAIN_STEP;
     }
-    let total = offs.len().max(1) as f32;
     // targets of the owner's other explorers
     let others: Vec<Vec2> = world
         .entities
@@ -532,14 +532,18 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], v
             break;
         }
         let (cx, cy) = (idx as i32 % w, idx as i32 / w);
-        let mut unknown = 0u32;
+        let (mut unknown, mut inside) = (0u32, 0u32);
         for &(dx, dy) in &offs {
             let (x, y) = (cx + dx, cy + dy);
-            if x >= 0 && y >= 0 && x < w && y < h && vis[(y * w + x) as usize] == fog::UNEXPLORED {
-                unknown += 1;
+            if x >= 0 && y >= 0 && x < w && y < h {
+                inside += 1;
+                unknown += (vis[(y * w + x) as usize] == fog::UNEXPLORED) as u32;
             }
         }
-        let gain = unknown as f32 / total;
+        // the share of the disc's tiles within the map: the edge of the map is not
+        // "known land", so strips along it are worth as much as open country (left
+        // for later they cost a long walk back)
+        let gain = unknown as f32 / inside.max(1) as f32;
         let u = ub * gain * gain;
         top = top.max(u);
         scored.push((u, idx));
