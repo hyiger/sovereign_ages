@@ -1,7 +1,7 @@
 //! Main menu, pause menu, end-of-match banner and the post-game summary.
 
 use super::style::{self, pal};
-use crate::client::Session;
+use crate::client::{MatchResult, ResultKind, Session};
 use egui::{epaint, Align2, Color32, CornerRadius, FontId, Id, Key, Modifiers, Order, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2};
 use sovereign_sim::prelude::*;
 
@@ -199,16 +199,24 @@ pub fn pause_menu(ctx: &egui::Context, s: &Session) -> Option<PauseAction> {
     action
 }
 
-pub fn outcome_banner(ctx: &egui::Context, won: bool, reason: &str, campaign: bool) -> Option<PostAction> {
+fn result_color(r: &MatchResult) -> Color32 {
+    match r.kind {
+        ResultKind::Victory => pal::GOLD,
+        ResultKind::Defeat => pal::RED,
+        ResultKind::Draw | ResultKind::Over => pal::TEXT,
+    }
+}
+
+pub fn outcome_banner(ctx: &egui::Context, res: &MatchResult, campaign: bool) -> Option<PostAction> {
     dim(ctx, 110);
     let mut action = None;
     let r = ctx.content_rect();
     egui::Area::new(Id::unique("outcome")).order(Order::Foreground).pivot(Align2::CENTER_CENTER).fixed_pos(r.center() - Vec2::new(0.0, r.height() * 0.08)).show(ctx, |ui| {
-        egui::Frame::new().fill(Color32::from_rgba_premultiplied(20, 16, 12, 235)).stroke(Stroke::new(1.5, if won { pal::GOLD } else { pal::RED })).corner_radius(8).inner_margin(28).show(ui, |ui| {
+        egui::Frame::new().fill(Color32::from_rgba_premultiplied(20, 16, 12, 235)).stroke(Stroke::new(1.5, result_color(res))).corner_radius(8).inner_margin(28).show(ui, |ui| {
             ui.set_width(420.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(if won { "VICTORY" } else { "DEFEAT" }).size(46.0).color(if won { pal::GOLD } else { pal::RED }));
-                ui.label(RichText::new(reason).size(16.0).color(pal::TEXT));
+                ui.label(RichText::new(res.title()).size(46.0).color(result_color(res)));
+                ui.label(RichText::new(&res.reason).size(16.0).color(pal::TEXT));
                 ui.add_space(14.0);
                 if style::menu_button(ui, "View Summary", 260.0, true).clicked() {
                     action = Some(PostAction::Menu);
@@ -230,7 +238,7 @@ pub fn post_game(ctx: &egui::Context, defs: &Defs, s: &Session) -> Option<PostAc
     backdrop(ctx);
     dim(ctx, 150);
     let w = &s.game.world;
-    let (won, reason) = s.result().unwrap_or((false, "Match ended".into()));
+    let res = s.result().unwrap_or(MatchResult { kind: ResultKind::Over, reason: "Match ended".into() });
     let mut action = None;
     let r = ctx.content_rect();
     let width = (r.width() - 80.0).clamp(640.0, 1100.0);
@@ -238,8 +246,8 @@ pub fn post_game(ctx: &egui::Context, defs: &Defs, s: &Session) -> Option<PostAc
         egui::Frame::new().fill(Color32::from_rgba_premultiplied(22, 18, 14, 240)).stroke(Stroke::new(1.0, pal::BRONZE_DIM)).corner_radius(8).inner_margin(24).show(ui, |ui| {
             ui.set_width(width);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(if won { "VICTORY" } else { "DEFEAT" }).size(38.0).color(if won { pal::GOLD } else { pal::RED }));
-                ui.label(RichText::new(format!("{reason}  ·  {} on {} ({})", crate::client::fmt_time(w.time), w.setup.map_kind.name(), w.setup.map_size.name())).color(pal::TEXT_DIM));
+                ui.label(RichText::new(res.title()).size(38.0).color(result_color(&res)));
+                ui.label(RichText::new(format!("{}  ·  {} on {} ({})", res.reason, crate::client::fmt_time(w.time), w.setup.map_kind.name(), w.setup.map_size.name())).color(pal::TEXT_DIM));
             });
             ui.add_space(10.0);
             style::heading(ui, "Statistics");

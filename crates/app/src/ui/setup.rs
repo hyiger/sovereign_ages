@@ -43,6 +43,8 @@ pub enum SetupAction {
 }
 
 const AI_NAMES: [&str; 8] = ["You", "Aldren", "Corvina", "Thessaly", "Morrow", "Ishvane", "Petrel", "Ouro"];
+/// Name stem for slots left unnamed (or a computer slot still called "You").
+const SPARE_NAME: &str = "Sovereign";
 
 /// Short description of each map type (local text; the map generator owns the rules).
 pub fn map_desc(k: MapKind) -> &'static str {
@@ -105,8 +107,11 @@ impl SetupScreen {
                 }
                 _ => Controller::Ai { difficulty: s.difficulty, personality: s.personality },
             };
+            // a computer slot keeps no default "You" (e.g. after switching slot 1 to Computer to spectate)
+            let name = s.name.trim();
+            let name = if name.is_empty() || (s.kind != SlotKind::Human && name == AI_NAMES[0]) { format!("{} {}", SPARE_NAME, setup.players.len() + 1) } else { name.to_string() };
             setup.players.push(PlayerSetup {
-                name: if s.name.trim().is_empty() { format!("Player {}", setup.players.len() + 1) } else { s.name.trim().to_string() },
+                name,
                 nation: s.nation.clone(),
                 team: s.team,
                 color: PLAYER_COLORS[s.color % PLAYER_COLORS.len()],

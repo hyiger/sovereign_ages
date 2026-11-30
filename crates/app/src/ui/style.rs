@@ -334,6 +334,45 @@ pub fn hp_color(frac: f32) -> Color32 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Widget tags (scripted UI flows)
+// ---------------------------------------------------------------------------
+
+/// Record named widget rects so headless UI flows can click real widgets.
+/// Off in normal play; `main.rs --flow` turns it on.
+pub static TAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Clone, Default)]
+struct Tags(Vec<(String, Rect)>);
+
+fn tags_id() -> egui::Id {
+    egui::Id::unique("ui-widget-tags")
+}
+
+/// Remember `rect` (points) as the widget called `name` for this pass.
+pub fn tag(ctx: &egui::Context, name: &str, rect: Rect) {
+    if TAGGING.load(std::sync::atomic::Ordering::Relaxed) {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Tags>(tags_id()).0.push((name.to_string(), rect)));
+    }
+}
+
+/// Forget the previous pass's tags (call at the start of each UI pass).
+pub fn clear_tags(ctx: &egui::Context) {
+    if TAGGING.load(std::sync::atomic::Ordering::Relaxed) {
+        ctx.data_mut(|d| d.remove_temp::<Tags>(tags_id()));
+    }
+}
+
+/// The rect of the widget tagged `name` in the last pass (the last one if several).
+pub fn find_tag(ctx: &egui::Context, name: &str) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<Tags>(tags_id())).and_then(|t| t.0.iter().rev().find(|(n, _)| n == name).map(|(_, r)| *r))
+}
+
+/// All tags of the last pass (diagnostics for failed flows).
+pub fn tag_names(ctx: &egui::Context) -> Vec<String> {
+    ctx.data(|d| d.get_temp::<Tags>(tags_id())).map(|t| t.0.iter().map(|(n, _)| n.clone()).collect()).unwrap_or_default()
+}
+
 /// A section heading in bronze small caps style.
 pub fn heading(ui: &mut Ui, text: &str) {
     ui.label(egui::RichText::new(text.to_uppercase()).color(pal::BRONZE).size(12.0).strong());
@@ -351,6 +390,7 @@ pub fn menu_button_primary(ui: &mut Ui, text: &str, width: f32, enabled: bool) -
 
 fn menu_button_impl(ui: &mut Ui, text: &str, width: f32, enabled: bool, primary: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 40.0), if enabled { Sense::click() } else { Sense::hover() });
+    tag(ui.ctx(), text, rect);
     let p = ui.painter();
     let hovered = enabled && resp.hovered();
     let pressed = enabled && resp.is_pointer_button_down_on();

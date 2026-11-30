@@ -151,7 +151,9 @@ impl SavesWindow {
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let exists = self.entries.iter().any(|e| e.name == sanitize(&self.name));
                         let label = if exists { "Overwrite" } else { "Save" };
-                        if ui.button(RichText::new(label).strong()).clicked() || enter {
+                        let b = ui.button(RichText::new(label).strong());
+                        style::tag(ui.ctx(), "saves-save", b.rect);
+                        if b.clicked() || enter {
                             action = Some(SavesAction::Save(self.name.clone()));
                         }
                     });
@@ -173,6 +175,7 @@ impl SavesWindow {
                                         .right_text(RichText::new(format!("{date}   {:>5} KB", e.size / 1024)).color(pal::TEXT_DIM).small()),
                                 )
                                 .on_hover_text(e.path.display().to_string());
+                            style::tag(ui.ctx(), &format!("saves-entry:{}", e.name), resp.rect);
                             if resp.clicked() {
                                 self.selected = Some(i);
                                 self.confirm_delete = None;
@@ -193,7 +196,9 @@ impl SavesWindow {
                 ui.horizontal(|ui| {
                     if !self.saving {
                         let can = self.selected.is_some();
-                        if ui.add_enabled(can, egui::Button::new(RichText::new("  Load  ").strong())).clicked() {
+                        let b = ui.add_enabled(can, egui::Button::new(RichText::new("  Load  ").strong()));
+                        style::tag(ui.ctx(), "saves-load", b.rect);
+                        if b.clicked() {
                             if let Some(e) = self.selected.and_then(|i| self.entries.get(i)) {
                                 action = Some(SavesAction::Load(e.path.clone()));
                             }

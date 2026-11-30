@@ -2,9 +2,15 @@
 //!
 //! Usage:
 //!   sovereign-ages                      play (windowed; starts at the main menu)
+//!   sovereign-ages --spectate           watch computer players (all slots AI, whole map revealed)
 //!   sovereign-ages --screenshot out.png [--ticks N] [--size 1600x900] [--seed S] [--spectate] [--reveal]
 //!                  [--scene NAME] [--mouse X,Y] [--ui-scale K]
 //!                                       render one frame offscreen and exit
+//!   sovereign-ages --flow OUTDIR        run the scripted end-to-end UI flows headless
+//!                                       (menus, match, building, research, government,
+//!                                       market, save/load, post-game, campaign, spectate,
+//!                                       Retina, resizing) writing numbered screenshots;
+//!                                       user data goes to OUTDIR/data, never the real saves
 //!
 //! Scenes: game (default: a running match), menu, setup, settings, campaign,
 //! hud (workers selected), city (city centre selected), army (mixed army
@@ -17,6 +23,7 @@
 mod app;
 mod camera;
 mod client;
+mod flows;
 mod gpu;
 mod headless;
 mod input;
@@ -38,6 +45,7 @@ struct Args {
     mouse: Option<(f32, f32)>,
     ui_scale: Option<f32>,
     cam: Option<Vec<f32>>,
+    flow: Option<String>,
 }
 
 fn parse_pair(v: &str, sep: char) -> Option<(f32, f32)> {
@@ -46,11 +54,12 @@ fn parse_pair(v: &str, sep: char) -> Option<(f32, f32)> {
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into(), scene_given: false, mouse: None, ui_scale: None, cam: None };
+    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into(), scene_given: false, mouse: None, ui_scale: None, cam: None, flow: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--screenshot" => a.screenshot = it.next(),
+            "--flow" => a.flow = it.next(),
             "--ticks" => a.ticks = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--seed" => a.seed = it.next().and_then(|v| v.parse().ok()).unwrap_or(1),
             "--spectate" => a.spectate = true,
@@ -75,9 +84,13 @@ fn parse_args() -> Args {
 
 /// Scripted states for headless screenshots.
 fn setup_scene(client: &mut client::Client, args: &Args) {
-    let mut setup = MatchSetup { seed: args.seed, reveal_map: args.reveal, ..Default::default() };
+    // spectators watch every nation: the whole map is revealed
+    let mut setup = MatchSetup { seed: args.seed, reveal_map: args.reveal || args.spectate, ..Default::default() };
     if args.spectate {
-        for p in &mut setup.players {
+        for (i, p) in setup.players.iter_mut().enumerate() {
+            if p.name == "You" {
+                p.name = format!("Sovereign {}", i + 1);
+            }
             p.controller = Controller::Ai { difficulty: Difficulty::Hard, personality: Personality::Balanced };
         }
     }
@@ -264,6 +277,20 @@ fn apply_render_scene(client: &mut client::Client, args: &Args, showcase: &Optio
 
 fn main() {
     let args = parse_args();
+    if let Some(dir) = args.flow.clone() {
+        let out = std::path::PathBuf::from(dir);
+        // keep the flow's settings, saves and campaign away from the player's own
+        let data = out.join("data");
+        std::env::set_var("XDG_DATA_HOME", &data);
+        std::env::set_var("HOME", &data);
+        let defs = Arc::new(sovereign_sim::data::load_embedded());
+        let log = flows::run_all(defs, &out);
+        println!("verified {} steps:", log.len());
+        for l in &log {
+            println!("  - {l}");
+        }
+        return;
+    }
     let mut defs = Arc::new(sovereign_sim::data::load_embedded());
     let showcase = match args.scene.as_str() {
         "showcase" => Some(render::showcase::build(&defs, !args.reveal)),

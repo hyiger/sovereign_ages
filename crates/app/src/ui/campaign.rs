@@ -526,7 +526,9 @@ impl CampaignScreen {
                 ui.label(RichText::new(format!("(next era on turn {t})")).size(12.0).color(DIM));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(egui::Button::new(RichText::new("Save & Exit").size(14.0))).on_hover_text("Save the campaign and return to the menu").clicked() {
+                let save_exit = ui.add(egui::Button::new(RichText::new("Save & Exit").size(14.0))).on_hover_text("Save the campaign and return to the menu");
+                crate::ui::style::tag(ui.ctx(), "campaign-save-exit", save_exit.rect);
+                if save_exit.clicked() {
                     intents.push(Intent::SaveExit);
                 }
                 ui.add_space(6.0);
@@ -1251,7 +1253,9 @@ fn battle_window(ctx: &egui::Context, defs: &Defs, c: &Campaign, b: &sovereign_s
             ui.horizontal(|ui| {
                 let fight = egui::Button::new(RichText::new(if human_attacks { "  Fight Battle  " } else { "  Defend  " }).size(15.0).strong().color(Color32::from_rgb(30, 22, 8)))
                     .fill(GOLD);
-                if ui.add(fight).clicked() {
+                let fight = ui.add(fight);
+                crate::ui::style::tag(ui.ctx(), "campaign-fight", fight.rect);
+                if fight.clicked() {
                     intents.push(Intent::Fight);
                 }
                 if ui.add(egui::Button::new(RichText::new("Auto-resolve").size(15.0))).clicked() {
@@ -1310,7 +1314,9 @@ fn report_window(ctx: &egui::Context, c: &Campaign, rep: &BattleReport, intents:
             });
             ui.label(RichText::new(if rep.auto { "Auto-resolved by your generals." } else { "Fought on the field." }).size(12.0).color(DIM));
             ui.add_space(6.0);
-            if ui.add(egui::Button::new(RichText::new("  Continue  ").size(15.0).strong())).clicked() {
+            let cont = ui.add(egui::Button::new(RichText::new("  Continue  ").size(15.0).strong()));
+            crate::ui::style::tag(ui.ctx(), "campaign-report-continue", cont.rect);
+            if cont.clicked() {
                 intents.push(Intent::DismissReport);
             }
         });

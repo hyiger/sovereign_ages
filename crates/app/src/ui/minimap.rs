@@ -70,6 +70,8 @@ impl Minimap {
             self.tex_versions = (u64::MAX, u64::MAX);
         }
         let versions = (w.fog.version, w.territory.version);
+        // revealed maps and spectators (no player slot) see everything
+        let sees_all = crate::camera::sees_all(w, viewer);
         if self.tex.is_none() || versions != self.tex_versions {
             self.tex_versions = versions;
             let n = (mw * mh) as usize;
@@ -95,7 +97,7 @@ impl Minimap {
                             c[j] = c[j] * (1.0 - k) + pc[j] * k;
                         }
                     }
-                    if !w.fog.reveal_all {
+                    if !sees_all {
                         match fog.map(|f| f[i]).unwrap_or(UNEXPLORED) {
                             UNEXPLORED => c = [6.0, 6.0, 8.0],
                             EXPLORED => c = c.map(|v| v * 0.48),
@@ -119,7 +121,7 @@ impl Minimap {
             if e.dead || !e.on_map() || e.owner == NEUTRAL {
                 continue;
             }
-            if e.owner != viewer && !input::visible_to(defs, w, viewer, e) {
+            if !input::visible_to(defs, w, viewer, e) {
                 continue;
             }
             let pc = w.players.get(e.owner as usize).map_or(Color32::GRAY, |p| style::player_color(p.color));
@@ -211,12 +213,8 @@ pub fn show(ui: &mut egui::Ui, s: &mut Session, defs: &Defs, side: f32, now: f64
     let screen_px = glam::Vec2::new(ui.ctx().content_rect().width(), ui.ctx().content_rect().height()) * ui.ctx().pixels_per_point();
     let mut cam = s.camera.clone();
     cam.aspect = screen_px.x / screen_px.y.max(1.0);
-    let fr: Vec<Pos2> = [glam::Vec2::new(0.0, 0.0), glam::Vec2::new(screen_px.x, 0.0), screen_px, glam::Vec2::new(0.0, screen_px.y)]
-        .iter()
-        .filter_map(|c| cam.screen_to_ground(*c, screen_px, 0.0).or_else(|| cam.screen_to_ground(glam::Vec2::new(c.x, screen_px.y * 0.3), screen_px, 0.0)))
-        .filter(|g| g.is_finite())
-        .map(|g| xf.to_screen(g))
-        .collect();
+    // the renderer's view footprint (rays above the horizon are clamped to the map size)
+    let fr: Vec<Pos2> = cam.ground_footprint(screen_px, mw.max(mh)).iter().filter(|g| g.is_finite()).map(|g| xf.to_screen(*g)).collect();
     if fr.len() == 4 && screen_px.min_element() >= 2.0 {
         painter.add(Shape::closed_line(fr, Stroke::new(1.5, Color32::from_white_alpha(220))));
     }
