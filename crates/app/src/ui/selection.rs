@@ -48,7 +48,9 @@ fn empty(ui: &mut Ui, s: &Session, defs: &Defs) {
         ui.add_space(6.0);
         let units = w.owned(s.viewer).filter(|e| e.is_unit()).count();
         let blds = w.owned(s.viewer).filter(|e| e.is_building()).count();
-        ui.label(RichText::new(format!("{units} units · {blds} buildings · {} cities", p.city_count)).color(pal::TEXT_DIM));
+        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let line = format!("{} · {} · {}", plural(units as usize, "unit", "units"), plural(blds as usize, "building", "buildings"), plural(p.city_count as usize, "city", "cities"));
+        ui.label(RichText::new(line).color(pal::TEXT_DIM));
         ui.label(RichText::new("Click or drag to select. Right-click to order. H: home city, '.': idle civilian.").color(pal::TEXT_FAINT).small());
     });
 }

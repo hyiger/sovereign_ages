@@ -38,6 +38,7 @@ struct Args {
     mouse: Option<(f32, f32)>,
     ui_scale: Option<f32>,
     cam: Option<Vec<f32>>,
+    load: Option<String>,
 }
 
 fn parse_pair(v: &str, sep: char) -> Option<(f32, f32)> {
@@ -46,7 +47,7 @@ fn parse_pair(v: &str, sep: char) -> Option<(f32, f32)> {
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into(), scene_given: false, mouse: None, ui_scale: None, cam: None };
+    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into(), scene_given: false, mouse: None, ui_scale: None, cam: None, load: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -61,6 +62,7 @@ fn parse_args() -> Args {
             }
             "--mouse" => a.mouse = it.next().and_then(|v| parse_pair(&v, ',')),
             "--ui-scale" => a.ui_scale = it.next().and_then(|v| v.parse().ok()),
+            "--load" => a.load = it.next(),
             "--cam" => a.cam = it.next().map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect()),
             "--size" => {
                 if let Some((w, h)) = it.next().and_then(|v| parse_pair(&v, 'x')) {
@@ -90,7 +92,10 @@ fn setup_scene(client: &mut client::Client, args: &Args) {
             client.mode = client::Screen::Campaign;
         }
         _ => {
-            client.start_match(setup, 0);
+            match args.load.as_deref() {
+                Some(path) => client.load_game(std::path::Path::new(path)).unwrap_or_else(|e| panic!("load {path}: {e}")),
+                None => client.start_match(setup, 0),
+            }
             if let Some(s) = client.session.as_mut() {
                 s.game.run_ticks(args.ticks);
             }

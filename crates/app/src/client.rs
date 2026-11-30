@@ -209,7 +209,7 @@ impl Client {
         }
     }
 
-    fn load_game(&mut self, path: &std::path::Path) -> Result<(), String> {
+    pub(crate) fn load_game(&mut self, path: &std::path::Path) -> Result<(), String> {
         let (game, viewer) = saves::load(self.defs.clone(), path)?;
         let mut s = Session::from_game(game, viewer);
         s.speed = self.settings.default_speed;
