@@ -193,7 +193,8 @@ cities). Score = 1 per 10 resources gathered + 5/unit killed + 25/building razed
 Six difficulties (Easiest → Toughest) and five personalities. Difficulty scales
 reaction time (think every 2.0 s → 0.4 s), economic efficiency (worker targets,
 idle detection), army composition quality (counters), attack timing, and at
-Tough/Toughest a gather bonus (+15 %/+30 % via mods). The AI follows a build
+Tough/Toughest a gather bonus (+15 %/+30 % gather rate of every resource,
+applied in `Mods::compute` for `Controller::Ai`; caps unchanged). The AI follows a build
 order (workers → farms/lumber/mine → barracks → academy → second city …),
 expands to new cities when the city limit allows, researches tracks, advances
 eras, builds counters to the enemy's army, defends its cities, and launches

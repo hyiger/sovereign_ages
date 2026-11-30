@@ -193,7 +193,10 @@ knobs and measurements) is documented in [MUSIC.md](MUSIC.md);
 ## Verifying
 
 ```
-cargo test -p sovereign-sim                       # rules + data validation
+cargo test -p sovereign-sim --release             # rules + data validation + headless AI matches (tests/ai_*.rs)
+cargo run --release -p sovereign-sim --example autoplay -- --players 4 --minutes 30 --difficulties hard,easy
+                                                  # AI-vs-AI matches with a milestone table (--profile-ai, --detail;
+                                                  # --humans 0 makes slot 0 a passive human)
 cargo run -p sovereign-app -- --screenshot shot.png --ticks 600 --spectate --reveal
 cargo run --release -p sovereign-app -- --flow /tmp/flows   # scripted end-to-end UI flows + screenshots
 cargo test -p sovereign-app                       # client: picking, pan speeds, card vs. sim rules
