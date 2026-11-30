@@ -64,6 +64,31 @@ pub struct PlayerState {
     pub stats: PlayerStats,
     /// Index into the nation's city name list for the next founded city.
     pub next_city_name: usize,
+    /// The part of `pop` reserved by units queued for training but not yet spawned
+    /// (production system; `pop` already includes it). The cap check is
+    /// `pop + unit.pop <= mods.pop_cap`; live units are `pop - reserved_pop`.
+    #[serde(default)]
+    pub reserved_pop: u32,
+    /// The current government's leader unit (production system).
+    #[serde(default)]
+    pub leader: Option<EntityId>,
+    /// Seconds until a dead leader respawns at the government seat (production system).
+    #[serde(default)]
+    pub leader_respawn: Option<f32>,
+    /// Game time of the last `GameEvent::UnderAttack` sent to this player (combat throttle).
+    #[serde(default)]
+    pub last_under_attack: Option<f32>,
+    /// Own cities in the order they were founded/acquired (front = oldest);
+    /// maintained by the victory system for capital reassignment.
+    #[serde(default)]
+    pub city_order: Vec<EntityId>,
+    /// Seconds without a constructed city (victory system; eliminated at 60 s).
+    #[serde(default)]
+    pub no_city_time: f32,
+    /// Capital as last confirmed by the victory system. Lets capital loss be
+    /// detected even if the capture code clears `capital` itself.
+    #[serde(default)]
+    pub last_capital: Option<EntityId>,
 }
 
 impl PlayerState {
@@ -111,6 +136,13 @@ impl PlayerState {
             score: 0.0,
             stats: PlayerStats::default(),
             next_city_name: 0,
+            reserved_pop: 0,
+            leader: None,
+            leader_respawn: None,
+            last_under_attack: None,
+            city_order: Vec::new(),
+            no_city_time: 0.0,
+            last_capital: None,
         }
     }
 
@@ -149,6 +181,9 @@ impl PlayerState {
         defs.techs.iter().enumerate().filter(|(i, t)| self.techs[*i] && t.upgrade_to.is_none()).count() as u32
     }
 }
+
+/// Gather-rate bonus of computer players by difficulty (Easiest .. Toughest).
+pub const AI_GATHER_BONUS: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.15, 0.30];
 
 /// Derived, cached modifiers for a player. Rebuilt by `Mods::compute` whenever
 /// the sources change. All multipliers are 1.0 = unchanged.
@@ -228,6 +263,10 @@ impl Mods {
     /// Rebuild from all effect sources. `extra` holds effects from standing
     /// buildings (wonders) and worked rares; techs, nation powers and the current
     /// government are read from `p` directly.
+    ///
+    /// Difficulty bonus (DESIGN.md §10): computer players at Tough / Toughest
+    /// gather every resource 15 % / 30 % faster (`AI_GATHER_BONUS`, added to the
+    /// gather-rate percentage before clamping; caps are unchanged).
     pub fn compute(defs: &Defs, p: &PlayerState, extra: &[&Effect]) -> Mods {
         let nu = defs.units.len();
         let nb = defs.buildings.len();
@@ -364,6 +403,13 @@ impl Mods {
                         m.specials.push(s.clone())
                     }
                 }
+            }
+        }
+
+        if let Controller::Ai { difficulty, .. } = p.controller {
+            let bonus = AI_GATHER_BONUS[difficulty as usize];
+            for r in rate_pct.iter_mut() {
+                *r += bonus;
             }
         }
 

@@ -134,6 +134,53 @@ garrisoned unit adds +1 projectile (max 5 per volley).
 Stances: Aggressive (chase within sight), Defensive (engage within range+3 then
 return home), Stand Ground, Passive (civilians, scouts, spies).
 
+**Explore** (any unit that can move; X or the command card, Shift queues it after
+the current orders; pressing it again on a unit already exploring keeps its way).
+The unit scouts on its own: it heads for an unexplored tile it can reach in its own
+domain (land units over land, fords and bridges, never ferried; ships over water;
+aircraft anywhere) and picks the next one as soon as it has seen the current one,
+so that it does not walk over land it has already discovered:
+* It sweeps in lanes, like a lawnmower or a hand kept on a maze wall: each unit keeps
+  the land explored before (or the map's edge) about one sight radius away on one
+  side, left or right at random per unit, so each lane just touches the last and no
+  strip is left between them. On open land it circles the unknown from its rim
+  inward; at a coast, the map's edge or a dead end it turns along it.
+* A small unexplored pocket within reach (a corner, a cove, a gap between lanes) is
+  finished before it moves on, instead of being fetched later by a long walk back.
+* Among the targets that fit, it prefers short paths, little of them over land
+  already explored, its current heading (no zig-zag back over known ground) and,
+  a little, unknown land around the target. The target is drawn at random among the
+  few that score about as well as the best, and the side kept to is drawn per unit,
+  so two scouts or two games take different routes. The randomness comes from the
+  match seed, the unit and a per-unit counter, so it is deterministic.
+* Explorers of the same player share the work: land near the target of another
+  explorer that is nearer to it is left to that one (an explorer with nothing else
+  left is done), and targets close to others' are avoided (several scouts fan out).
+
+On Medium land maps a lone scout walks about a fifth of its way over land it had
+discovered before (the order before the lane sweeps: two fifths; walking to the
+nearest unexplored tile every time: a third) and finishes a fifth sooner; in the
+first minutes it discovers a little less, as it finishes the land around home first.
+
+The unit walks the search's own route, which goes around known dangers — enemy
+towers, forts and cities seen or remembered, and enemy armies in sight, within their
+attack range + 4 tiles — and plans again when a newly seen tower or city lies across
+the rest of its way, when an enemy army it sees stands across the next stretch of its
+way (also on the way home), or when it is hit. Land inside the zone of an enemy
+building is only looked at from outside it; what cannot be seen from there is
+guarded and left alone. When targets are otherwise alike, enemy territory is avoided
+(land military units suffer attrition there). A walk that fails or a unit stuck at
+the end of its way plans again and avoids that target from then on (three picks in a
+row without getting anywhere end exploring). When nothing the unit can reach is left
+unexplored (other islands may remain), the owner is told once ("Scout finished
+exploring and is returning home", or "Scout explored all it can safely reach and is
+returning home" when guarded land is left) and the unit walks home along a planned
+route to its nearest city (else the nearest tile of its own territory; else it stays
+put) and goes Idle; with an order queued behind Explore it carries on with that
+instead. Any new order replaces Explore; garrisoning drops it. Explorers never chase:
+only an Aggressive military explorer that is attacked fights back (within 8 tiles of
+where the fight began, also on its way home), then resumes.
+
 ## 6. Governments and leaders
 
 A **Capitol** building (one per player) lets you adopt a government. Tiers unlock
@@ -193,11 +240,14 @@ cities). Score = 1 per 10 resources gathered + 5/unit killed + 25/building razed
 Six difficulties (Easiest → Toughest) and five personalities. Difficulty scales
 reaction time (think every 2.0 s → 0.4 s), economic efficiency (worker targets,
 idle detection), army composition quality (counters), attack timing, and at
-Tough/Toughest a gather bonus (+15 %/+30 % via mods). The AI follows a build
+Tough/Toughest a gather bonus (+15 %/+30 % gather rate of every resource,
+applied in `Mods::compute` for `Controller::Ai`; caps unchanged). The AI follows a build
 order (workers → farms/lumber/mine → barracks → academy → second city …),
 expands to new cities when the city limit allows, researches tracks, advances
 eras, builds counters to the enemy's army, defends its cities, and launches
-attack waves with siege at its target city. It uses only `Command`s.
+attack waves with siege at its target city. Its scout circles home, visits far
+points and stale enemy cities, then explores on its own (the Explore order). It
+uses only `Command`s.
 
 ## 11. Grand Campaign
 
@@ -213,7 +263,7 @@ provinces wins. Campaign state is saved between battles.
 
 Left-click select, drag box-select, Shift add, double-click select all of type
 on screen. Right-click context order (move/attack/gather/build/garrison).
-A attack-move, S stop, Shift queues, ⌘/Ctrl+1–9 assign control group, 1–9 recall
+A attack-move, S stop, X explore, Shift queues, ⌘/Ctrl+1–9 assign control group, 1–9 recall
 (double-tap centres), . (period) cycle idle workers, , (comma) idle military, H home
 city, Space last notification, F1–F4 game speed, P/Esc pause/menu. WASD/arrows or
 edge-scroll pan, wheel/pinch zoom, Q/E rotate (middle-drag rotate).

@@ -35,5 +35,12 @@ pub enum GameEvent {
     PlayerEliminated { player: PlayerId },
     CommandRejected { player: PlayerId, error: CommandError },
     Notice { player: PlayerId, text: String },
+    /// An exploring unit has nothing left to explore (sent once per explore order).
+    /// `returning`: it now walks home (else it stops where it is or continues with its
+    /// queued orders). `complete`: nothing it could reach is left unexplored (other
+    /// explorers may still be finishing their part); false when land it could reach
+    /// is left because it is guarded by known enemy towers, forts or cities, or the
+    /// unit could not get there.
+    ExploreFinished { player: PlayerId, unit: EntityId, returning: bool, complete: bool },
     MatchOver { winning_team: Option<u8> },
 }

@@ -1,6 +1,7 @@
 //! Entities (units and buildings) and their per-kind state.
 
 use crate::ids::*;
+use crate::res::Res;
 use glam::{IVec2, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -49,6 +50,17 @@ pub enum Order {
     Trade { from: EntityId, to: EntityId, to_dest: bool },
     /// Work a rare resource deposit at a tile (caravans/merchants).
     WorkRare { tile: IVec2 },
+    /// Scout on its own (see `systems::explore`): head for unexplored land the unit
+    /// can reach, picking a new target whenever the current one is seen; when
+    /// nothing reachable is left, walk home (`returning`) and go idle.
+    /// `target` is the tile currently headed for (the home tile while returning);
+    /// `picks` counts the targets chosen so far (it seeds the next random choice).
+    Explore { target: Option<IVec2>, picks: u16, returning: bool },
+}
+
+impl Order {
+    /// A fresh explore order (no target picked yet).
+    pub const EXPLORE: Order = Order::Explore { target: None, picks: 0, returning: false };
 }
 
 /// Short-lived stat buff from an ability.
@@ -73,6 +85,12 @@ pub struct UnitState {
     pub path_goal: Option<Vec2>,
     /// Ticks to wait before re-requesting a path after failure.
     pub repath_cooldown: u16,
+    /// Movement-system bookkeeping (pending path request, group speed, partial paths).
+    #[serde(default)]
+    pub mv: crate::systems::movement::MoveState,
+    /// Behaviour-system bookkeeping (order phase, idle timer, approach attempts).
+    #[serde(default)]
+    pub bh: crate::systems::behavior::BehaviorState,
     pub vel: Vec2,
     /// Position where the unit was ordered to hold (defensive stance leash).
     pub home: Option<Vec2>,
@@ -108,6 +126,9 @@ pub struct BuildingState {
     /// Construction progress 0..1.
     pub build_progress: f32,
     pub queue: VecDeque<ProdItem>,
+    /// Resources paid for each queued item, parallel to `queue` (refunded in full on cancel).
+    #[serde(default)]
+    pub queue_paid: VecDeque<Res>,
     /// Progress of the front queue item, in seconds of work done.
     pub prod_progress: f32,
     /// Resources already paid for the front item (refunded on cancel).

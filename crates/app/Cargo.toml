@@ -14,6 +14,8 @@ sovereign-sim = { path = "../sim" }
 glam = { workspace = true }
 bytemuck = { workspace = true }
 rayon = { workspace = true }
+serde = { workspace = true }
+ron = { workspace = true }
 wgpu = "30"
 winit = "0.30"
 egui = { version = "0.37", features = ["default_fonts", "rayon"] }
@@ -21,3 +23,8 @@ egui-wgpu = "0.37"
 egui-winit = "0.37"
 pollster = "1"
 png = "0.18"
+
+# Audio output (Core Audio). macOS only: every other platform runs the silent null
+# backend, so Linux builds need no ALSA headers. cpal 0.18 has no default features.
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal = { version = "0.18", default-features = false }

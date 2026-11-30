@@ -1,0 +1,26 @@
+# Final version (lane sweeps, pockets scored x3, look-ahead without detours, re-plans
+# around enemy armies in sight) against the baseline order (5db1591, the order of
+# c2a9960) and the lane sweeps as first committed (6280990), run back to back in five
+# rounds on 4 shared cores (load average 1 to 3).
+# scripts/explore_bench.sh perf --repeat 7 --threads 1
+# (20 explorers vs 20 idle scouts, Huge Continental seed 31, 5 game minutes)
+# Per round: median of 7 exploring means / lowest exploring mean / worst exploring
+# tick of the 7 runs (ms).
+
+round  baseline               lane sweeps            final
+1      0.158 / 0.136 / 11.46  0.122 / 0.117 /  6.04  0.130 / 0.125 / 14.81
+2      0.150 / 0.123 /  7.73  0.126 / 0.116 /  7.27  0.131 / 0.105 /  7.65
+3      0.152 / 0.138 / 17.20  0.122 / 0.119 /  7.08  0.134 / 0.121 /  7.80
+4      0.132 / 0.118 /  8.42  0.130 / 0.118 /  7.17  0.132 / 0.124 / 26.57
+5      0.150 / 0.118 /  8.77  0.125 / 0.105 /  9.02  0.130 / 0.126 /  6.65
+
+Median of the five rounds: baseline 0.150 ms, lane sweeps 0.125 ms, final 0.131 ms
+(13 % below the baseline, 5 % above the lane sweeps: most likely the check for enemy
+armies across the way, which has the explorers' owner list its dangers every tick).
+The median worst tick per run was 5.5 to 6.9 ms for the final build; the 26.6 ms tick
+is one of 35 identical deterministic runs (the other 34 stayed at or below 14.8 ms),
+so it is scheduler noise.
+
+cargo test --release -p sovereign-sim --test explore -- --ignored --nocapture
+--test-threads=1 twenty_explorers (one run): 20 explorers mean 0.374 ms, worst 9.63 ms,
+1187 picks (20 idle scouts: mean 0.266 ms, worst 2.07 ms).

@@ -1,0 +1,99 @@
+Explore benchmark (holdout). Columns: r2m/r5m/r10m/rEnd = % of the reachable tiles explored at 2/5/10 min and at the end; t50/t75/t90 = minutes until 50/75/90 % ("+": some runs never; counted as the limit); rev90/revAl = % of the distance walked over land known > 8 s, until t90 / until finishing (walk home excluded); w/100, w90 = tiles walked per 100 newly explored reachable tiles (whole run / until t90); turn = turnbacks per explorer-minute; home = tiles walked after finishing (sum over explorers); fin(n) = mean minutes until ExploreFinished (finished/explorers); picks = targets picked; death/hits = explorer deaths and hits taken while holding the order; ms = mean tick; div = % of the tiles newly explored by minute 3 that differ between two runs whose only difference is the explorer's random draws; sep1-3 = tiles between those two scouts at minutes 1-3. Means over the runs; LAND = the 8 kinds without the island maps.
+
+== explore x1, hard (2 opponents), Medium, 20 min, seeds [101, 102, 103, 104, 105, 106], salts [0, 1, 2]
+map              r2m   r5m  r10m  rEnd |   t50   t75   t90 | rev90 revAl w/100   w90  turn  home |      fin(n) picks death hits    ms |   div  sep1  sep2  sep3
+Continental     31.3  70.0  99.9  99.9 |   3.4   5.4   6.8 |  13.8  29.6  7.79  6.15  0.68   132 |  9.6(17/18)   470     1   28  0.06 |     -     -     -     -
+Highlands       25.1  55.7  94.1  98.6 |   4.4   7.1  9.7+ |  17.5  34.3  8.91  6.96  0.81   158 | 13.2(17/18)   593     1   25  0.06 |     -     -     -     -
+Great Lakes     25.9  61.1  99.2  99.9 |   4.0   6.3   8.1 |  12.1  29.9  7.63  5.92  0.77   161 | 11.7(18/18)   524     0   19  0.06 |     -     -     -     -
+Steppe          27.0  64.0  99.9 100.0 |   3.9   5.9   7.2 |   3.8  21.2  6.34  5.05  0.41   160 | 10.0(18/18)   450     0   20  0.06 |     -     -     -     -
+Desert          26.7  63.4  99.7 100.0 |   3.9   6.2   7.6 |   8.0  28.8  7.37  5.48  0.64   164 | 11.4(18/18)   504     0   39  0.06 |     -     -     -     -
+Tundra          23.0  54.2  95.9 100.0 |   4.6   7.0   8.9 |  11.3  30.6  7.65  5.87  0.53   157 | 13.0(18/18)   530     0   21  0.06 |     -     -     -     -
+Peninsula       26.8  64.4  97.9  98.4 |   3.8   6.0   7.7 |  26.5  38.0  9.49  7.77  0.81   159 | 10.5(15/18)   496     4   58  0.06 |     -     -     -     -
+River Valleys   24.8  59.3  99.6 100.0 |   4.2   6.5   8.2 |   9.8  24.2  7.07  5.82  0.55   149 | 11.2(17/18)   540     1   22  0.06 |     -     -     -     -
+ALL             26.3  61.5  98.3  99.6 |   4.0   6.3  8.0+ |  12.9  29.6  7.78  6.13  0.65   155 | 11.4(138/144)   513     7  232  0.06 |     -     -     -     -
+
+== explore x2, hard (2 opponents), Medium, 20 min, seeds [101, 102, 103, 104, 105, 106], salts [0, 1, 2]
+map              r2m   r5m  r10m  rEnd |   t50   t75   t90 | rev90 revAl w/100   w90  turn  home |      fin(n) picks death hits    ms |   div  sep1  sep2  sep3
+Continental     59.1  99.8 100.0 100.0 |   1.6   2.7   3.5 |  13.9  31.9  8.29  6.22  0.54   315 |  5.2(36/36)   470     0    3  0.07 |     -     -     -     -
+Highlands       44.3  94.1 100.0 100.0 |   2.3   3.6   4.6 |  18.0  33.6  9.07  7.16  0.68   322 |  6.6(36/36)   606     0   14  0.06 |     -     -     -     -
+Great Lakes     50.4  98.8 100.0 100.0 |   2.0   3.1   4.1 |  12.4  27.9  7.54  5.96  0.66   293 |  5.8(36/36)   519     0    0  0.07 |     -     -     -     -
+Steppe          52.1  99.7 100.0 100.0 |   1.9   3.0   3.7 |   6.8  21.2  6.40  5.22  0.34   295 |  5.1(36/36)   467     1   19  0.07 |     -     -     -     -
+Desert          52.5  99.1 100.0 100.0 |   1.9   3.0   3.9 |   8.2  28.7  7.36  5.52  0.47   290 |  5.7(36/36)   495     0    5  0.06 |     -     -     -     -
+Tundra          44.5  94.3 100.0 100.0 |   2.3   3.5   4.5 |  10.8  26.3  7.42  5.97  0.56   296 |  6.3(36/36)   538     0    6  0.06 |     -     -     -     -
+Peninsula       49.0  97.6  99.6  99.6 |   2.0   3.3   4.2 |  26.8  41.5 10.45  8.12  0.75   412 |  5.8(36/36)   491     0    8  0.06 |     -     -     -     -
+River Valleys   48.9  98.4 100.0 100.0 |   2.1   3.2   4.1 |  11.1  25.1  7.26  5.91  0.61   301 |  5.7(36/36)   556     0    3  0.06 |     -     -     -     -
+ALL             50.1  97.7  99.9  99.9 |   2.0   3.2   4.1 |  13.5  29.5  7.97  6.26  0.58   316 | 5.8(288/288)   518     1   58  0.06 |     -     -     -     -
+
+== explore x1, passive (1 opponent), Medium, 20 min, seeds [101, 102, 103, 104, 105, 106], salts [0, 1, 2]
+map              r2m   r5m  r10m  rEnd |   t50   t75   t90 | rev90 revAl w/100   w90  turn  home |      fin(n) picks death hits    ms |   div  sep1  sep2  sep3
+Continental     30.4  70.1  99.7  99.7 |   3.5   5.4   6.8 |  14.0  23.5  7.16  6.17  0.54   201 |  8.8(18/18)   469     0    0  0.03 |  57.3  76.7  69.9  81.0
+Highlands       23.6  55.6  95.8 100.0 |   4.5   7.1   9.0 |  16.0  28.0  8.18  6.91  0.78   214 | 11.9(18/18)   607     0    0  0.03 |  61.2  76.4 101.1  83.9
+Islands        100.0 100.0 100.0 100.0 |   0.1   0.2   0.4 |  13.8  18.4  8.90  7.55  0.98    18 |  0.5(18/18)    52     0    0  0.03 |  11.5   1.5   1.5   1.5
+Great Lakes     26.0  61.4  99.7 100.0 |   4.0   6.3   7.8 |   8.3  20.9  6.75  5.66  0.53   205 | 10.5(18/18)   507     0    0  0.03 |  58.5 101.6  98.7 117.3
+Steppe          26.9  65.3 100.0 100.0 |   3.8   5.8   7.1 |   2.4  14.5  5.82  4.96  0.33   182 |  9.2(18/18)   433     0    0  0.03 |  28.8 106.3  82.6 104.8
+Desert          25.7  62.5  99.9 100.0 |   4.0   6.1   7.5 |   6.7  18.5  6.35  5.40  0.44   193 |  9.9(18/18)   495     0    0  0.03 |  42.2 103.6  78.7 114.9
+Tundra          23.5  55.0  96.2 100.0 |   4.6   7.1   9.0 |  11.7  24.2  7.09  5.93  0.51   206 | 12.0(18/18)   532     0    3  0.03 |  55.4 110.2  69.6 111.9
+Archipelago    100.0 100.0 100.0 100.0 |   0.0   0.0   0.1 |   0.0  13.7 18.74 14.61  0.64     7 |  0.2(18/18)    27     0    0  0.03 |  15.9   1.8   1.8   1.8
+Peninsula       27.7  65.7 100.0 100.0 |   3.8   5.8   7.3 |  18.3  27.6  7.98  6.90  0.47   191 |  9.5(18/18)   500     0    0  0.03 |  54.8  45.1  72.4  83.4
+River Valleys   25.8  60.2  99.2 100.0 |   4.1   6.6   8.2 |   9.3  21.1  6.84  5.80  0.53   184 | 10.8(18/18)   546     0    1  0.03 |  55.6  98.0  79.2  91.2
+LAND            26.2  62.0  98.8 100.0 |   4.0   6.3   7.8 |  10.8  22.3  7.02  5.97  0.52   197 | 10.3(144/144)   511     0    4  0.03 |  51.7  89.7  81.5  98.6
+ALL             41.0  69.6  99.0 100.0 |   3.2   5.0   6.3 |  10.1  21.0  8.38  6.99  0.57   160 | 8.3(180/180)   417     0    4  0.03 |  44.1  72.1  65.5  79.2
+
+== explore x2, passive (1 opponent), Medium, 20 min, seeds [101, 102, 103, 104, 105, 106], salts [0, 1, 2]
+map              r2m   r5m  r10m  rEnd |   t50   t75   t90 | rev90 revAl w/100   w90  turn  home |      fin(n) picks death hits    ms |   div  sep1  sep2  sep3
+Continental     57.6  99.6  99.7  99.7 |   1.7   2.7   3.5 |  13.2  24.9  7.49  6.26  0.55   337 |  4.6(36/36)   475     0    0  0.04 |     -     -     -     -
+Highlands       45.4  94.1 100.0 100.0 |   2.3   3.6   4.6 |  17.9  30.4  8.76  7.15  0.74   312 |  6.4(36/36)   621     0    3  0.03 |     -     -     -     -
+Islands        100.0 100.0 100.0 100.0 |   0.0   0.1   0.2 |   4.1   4.8  8.44  7.60  1.06    55 |  0.2(36/36)    44     0    0  0.03 |     -     -     -     -
+Great Lakes     49.3  98.9 100.0 100.0 |   2.1   3.1   4.0 |   9.0  22.6  6.98  5.72  0.59   349 |  5.4(36/36)   516     0    0  0.04 |     -     -     -     -
+Steppe          51.9  99.9 100.0 100.0 |   1.9   3.0   3.7 |   5.4  15.2  6.08  5.19  0.37   301 |  4.8(36/36)   461     0    0  0.04 |     -     -     -     -
+Desert          49.8  99.8 100.0 100.0 |   2.0   3.1   3.9 |   8.9  18.3  6.42  5.59  0.55   308 |  5.0(36/36)   504     0    0  0.04 |     -     -     -     -
+Tundra          45.2  95.3 100.0 100.0 |   2.2   3.5   4.5 |  11.7  23.4  7.16  5.99  0.47   341 |  6.1(36/36)   540     0    3  0.03 |     -     -     -     -
+Archipelago    100.0 100.0 100.0 100.0 |   0.0   0.0   0.0 |   0.0   0.0 15.77 11.40  0.35    11 |  0.1(36/36)    20     0    0  0.03 |     -     -     -     -
+Peninsula       55.0  99.8 100.0 100.0 |   1.8   3.0   3.8 |  20.1  29.8  8.44  7.15  0.54   379 |  5.0(36/36)   491     0    0  0.03 |     -     -     -     -
+River Valleys   47.8  98.5 100.0 100.0 |   2.1   3.3   4.2 |  11.1  22.8  7.10  5.95  0.59   285 |  5.6(36/36)   563     0    0  0.04 |     -     -     -     -
+LAND            50.2  98.2 100.0 100.0 |   2.0   3.2   4.0 |  12.2  23.4  7.30  6.12  0.55   326 | 5.4(288/288)   521     0    6  0.04 |     -     -     -     -
+ALL             60.2  98.6 100.0 100.0 |   1.6   2.6   3.2 |  10.1  19.2  8.26  6.80  0.58   268 | 4.3(360/360)   423     0    6  0.03 |     -     -     -     -
+
+== explore x3, passive (1 opponent), Medium, 20 min, seeds [101, 102, 103, 104, 105, 106], salts [0, 1, 2]
+map              r2m   r5m  r10m  rEnd |   t50   t75   t90 | rev90 revAl w/100   w90  turn  home |      fin(n) picks death hits    ms |   div  sep1  sep2  sep3
+Continental     80.9  99.7  99.7  99.7 |   1.1   1.8   2.3 |  12.1  25.1  7.67  6.25  0.60   467 |  3.1(54/54)   462     0    5  0.04 |     -     -     -     -
+Highlands       65.1 100.0 100.0 100.0 |   1.5   2.4   3.1 |  18.1  31.0  8.95  7.27  0.67   467 |  4.3(54/54)   594     0    0  0.04 |     -     -     -     -
+Islands        100.0 100.0 100.0 100.0 |   0.0   0.1   0.1 |   0.4   0.8  8.94  8.22  0.93    70 |  0.2(54/54)    41     0    0  0.04 |     -     -     -     -
+Great Lakes     69.4 100.0 100.0 100.0 |   1.4   2.2   2.8 |  12.4  24.8  7.29  5.98  0.62   440 |  3.8(54/54)   535     0    0  0.05 |     -     -     -     -
+Steppe          73.3 100.0 100.0 100.0 |   1.3   2.0   2.5 |   8.0  16.4  6.16  5.36  0.39   415 |  3.3(54/54)   466     0    5  0.05 |     -     -     -     -
+Desert          69.1 100.0 100.0 100.0 |   1.4   2.2   2.7 |  10.6  22.1  6.93  5.79  0.46   453 |  3.6(54/54)   503     0    1  0.04 |     -     -     -     -
+Tundra          62.8 100.0 100.0 100.0 |   1.6   2.4   3.0 |  11.9  23.5  7.19  6.01  0.57   505 |  4.1(54/54)   560     0    4  0.04 |     -     -     -     -
+Archipelago    100.0 100.0 100.0 100.0 |   0.0   0.0   0.0 |   0.0   0.0 16.45 13.53  0.00    13 |  0.0(54/54)    19     0    0  0.04 |     -     -     -     -
+Peninsula       73.4 100.0 100.0 100.0 |   1.3   2.1   2.7 |  21.8  28.6  8.45  7.46  0.58   531 |  3.4(54/54)   490     0    0  0.04 |     -     -     -     -
+River Valleys   68.5 100.0 100.0 100.0 |   1.4   2.2   2.8 |  10.8  21.3  7.15  6.02  0.52   419 |  3.8(54/54)   550     0    3  0.04 |     -     -     -     -
+LAND            70.3 100.0 100.0 100.0 |   1.4   2.2   2.7 |  13.2  24.1  7.47  6.27  0.55   462 | 3.7(432/432)   520     0   18  0.04 |     -     -     -     -
+ALL             76.3 100.0 100.0 100.0 |   1.1   1.7   2.2 |  10.6  19.4  8.52  7.19  0.53   378 | 2.9(540/540)   422     0   18  0.04 |     -     -     -     -
+
+== frontier x1, passive (1 opponent), Medium, 20 min, seeds [101, 102, 103, 104, 105, 106], salts [0]
+map              r2m   r5m  r10m  rEnd |   t50   t75   t90 | rev90 revAl w/100   w90  turn  home |      fin(n) picks death hits    ms |   div  sep1  sep2  sep3
+Continental     32.9  72.1  99.9 100.0 |   3.1   5.3   7.0 |  18.5  34.2  7.91  6.16  0.40     0 |   10.0(6/6)  1528     0   35  0.02 |     -     -     -     -
+Highlands       26.0  56.9  93.0 100.0 |   4.3   6.9   8.9 |  16.8  35.2  8.98  6.71  0.49     0 |   13.3(6/6)  1834     0   27  0.02 |     -     -     -     -
+Islands        100.0 100.0 100.0 100.0 |   0.1   0.2   0.4 |  18.9  43.3 11.05  7.45  1.04     0 |    0.6(6/6)    92     0    0  0.02 |     -     -     -     -
+Great Lakes     25.9  59.2  96.8 100.0 |   4.1   6.6   9.0 |  13.6  27.8  7.72  6.25  0.23     0 |   12.3(6/6)  1954     0   27  0.02 |     -     -     -     -
+Steppe          29.6  66.5  98.5 100.0 |   3.6   5.8   7.5 |   9.0  31.7  7.54  5.23  0.22     0 |   12.0(6/6)  1970     0   15  0.02 |     -     -     -     -
+Desert          29.3  63.6  97.7 100.0 |   3.8   6.8   8.4 |  16.0  29.3  7.47  6.02  0.35     0 |   11.7(6/6)  1905     0   16  0.02 |     -     -     -     -
+Tundra          26.7  56.3  93.6 100.0 |   4.3   6.9   9.1 |  13.3  32.6  7.78  5.67  0.26     0 |   13.7(6/6)  1945     0   21  0.02 |     -     -     -     -
+Archipelago    100.0 100.0 100.0 100.0 |   0.0   0.0   0.1 |   0.0  17.2 20.18 14.33  0.00     0 |    0.2(6/6)    24     0    0  0.02 |     -     -     -     -
+Peninsula       31.2  69.0  99.2 100.0 |   3.4   5.4   7.3 |  24.0  42.4  8.87  6.64  0.58     0 |   10.9(6/6)  1459     0   37  0.02 |     -     -     -     -
+River Valleys   27.3  58.3  95.2 100.0 |   4.1   7.1   9.0 |  18.0  33.9  8.09  6.16  0.36     0 |   13.1(6/6)  1934     0   12  0.02 |     -     -     -     -
+LAND            28.6  62.8  96.7 100.0 |   3.8   6.4   8.3 |  16.2  33.4  8.05  6.11  0.36     0 | 12.1(48/48)  1816     0  190  0.02 |     -     -     -     -
+ALL             42.9  70.2  97.4 100.0 |   3.1   5.1   6.7 |  14.8  32.8  9.56  7.06  0.39     0 |  9.8(60/60)  1464     0  190  0.02 |     -     -     -     -
+
+explorer deaths while holding the order:
+  Continental seed 101 salt 1 explore x1 hard: 10.4 min, exploring, in the territory of player 2, last hit by raider of player 2
+  Highlands seed 101 salt 1 explore x1 hard: 6.8 min, exploring, in the territory of player 1, last hit by city of player 1
+  Peninsula seed 101 explore x1 hard: 11.4 min, returning, outside any territory, last hit by raider of player 1
+  Peninsula seed 102 explore x1 hard: 9.5 min, exploring, in the territory of player 1, last hit by spearman of player 1
+  Peninsula seed 102 salt 1 explore x1 hard: 9.7 min, exploring, outside any territory, last hit by spearman of player 1
+  Peninsula seed 106 salt 1 explore x1 hard: 10.2 min, exploring, outside any territory, last hit by spearman of player 1
+  River Valleys seed 103 salt 2 explore x1 hard: 10.9 min, exploring, outside any territory, last hit by spearman of player 1
+  Steppe seed 106 explore x2 hard: 5.2 min, returning, outside any territory, last hit by spearman of player 1
+
+wrote 888 rows to target/explore-bench/final2-holdout.csv
+
+1248 runs in 118 s wall time on 4 threads

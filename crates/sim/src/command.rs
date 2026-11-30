@@ -22,6 +22,9 @@ pub enum Command {
     /// Eject all units garrisoned in a building.
     Ungarrison { building: EntityId },
     Patrol { units: Vec<EntityId>, target: Vec2 },
+    /// Units scout unexplored land on their own and return home when nothing
+    /// reachable is left (`Order::Explore`). `queue` appends instead of replacing.
+    Explore { units: Vec<EntityId>, queue: bool },
     Follow { units: Vec<EntityId>, target: EntityId },
     Capture { units: Vec<EntityId>, target: EntityId },
     /// Caravans: trade route between two own markets/cities.

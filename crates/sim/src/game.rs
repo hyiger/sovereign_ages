@@ -46,6 +46,20 @@ impl Game {
                 .unwrap_or_else(|| NationId(rng.below(d.nations.len() as u32) as u16));
             let mut p = PlayerState::new(i as PlayerId, ps.name.clone(), nation, ps.team, ps.color, ps.controller, d);
             p.era = setup.start_era.min(d.era_count().saturating_sub(1));
+            // A later start era begins with every unit line already upgraded to that era.
+            if p.era > 0 {
+                for (li, tiers) in p.line_tiers.iter().enumerate() {
+                    let lvl = tiers.iter().rposition(|t| d.unit(*t).era <= p.era).unwrap_or(0);
+                    p.line_level[li] = lvl as u8;
+                }
+                for (ti, t) in d.techs.iter().enumerate() {
+                    if let Some(u) = t.upgrade_to {
+                        if d.unit(u).era <= p.era {
+                            p.techs[ti] = true;
+                        }
+                    }
+                }
+            }
             players.push(p);
         }
 
@@ -119,6 +133,7 @@ impl Game {
         world.territory.dirty = true;
         systems::territory::update(d, &mut world);
         systems::fog::update(d, &mut world);
+        world.rebuild_spatial(d);
 
         let ai = setup
             .players
@@ -197,6 +212,12 @@ impl Game {
         world.refresh_mods(d);
         systems::victory::update(d, world);
         world.cleanup_dead(d);
+
+        // 5. Leave the (unsaved) spatial index describing the state as it now is, so
+        //    everything that reads it between ticks — the UI, and the AI and command
+        //    application at the start of the next tick — gets the same answers in a
+        //    game loaded from a save (`Game::load` rebuilds it the same way).
+        world.rebuild_spatial(d);
     }
 
     /// Run `n` ticks (headless tests / fast-forward).
@@ -219,6 +240,9 @@ impl Game {
         g.defs = defs;
         let (w, h) = (g.world.map.w, g.world.map.h);
         g.world.spatial = SpatialGrid::new(w, h);
+        // the index is not saved: rebuild it exactly as `step` left it
+        let d = g.defs.clone();
+        g.world.rebuild_spatial(&d);
         Ok(g)
     }
 }

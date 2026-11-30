@@ -302,10 +302,12 @@ impl World {
         let m = &self.players[owner as usize].mods;
         let k = m.building_cost.get(bt.idx()).copied().unwrap_or(1.0);
         let mut c = defs.building(bt).cost * k;
-        // Each additional city costs more (keeps expansion a real decision).
+        // Each additional city costs more (keeps expansion a real decision):
+        // +25 % for every city already owned (foundations included), so the
+        // second city costs x1.25 and the third x1.5 (CONTENT.md §5).
         if defs.building(bt).is_city {
             let n = self.players[owner as usize].city_count as f32;
-            c = c * (1.0 + 0.25 * (n - 1.0).max(0.0));
+            c = c * (1.0 + 0.25 * n);
         }
         c.round()
     }
@@ -350,7 +352,13 @@ impl World {
     pub fn spawn_unit(&mut self, defs: &Defs, owner: PlayerId, ut: UnitTypeId, pos: Vec2) -> EntityId {
         let hp = self.unit_type_stat(defs, owner, ut, UnitStat::Hp);
         let ud = defs.unit(ut);
-        let stance = if ud.class.is_military() { Stance::Aggressive } else { Stance::Passive };
+        let stance = if ud.class.is_military() {
+            Stance::Aggressive
+        } else if ud.class == UnitClass::Leader && ud.attack.is_some() {
+            Stance::Defensive
+        } else {
+            Stance::Passive
+        };
         let pos = self.map.clamp_pos(pos);
         let e = Entity {
             id: EntityId::INVALID,
@@ -362,7 +370,8 @@ impl World {
             hp,
             target: None,
             attack_cooldown: 0.0,
-            unit: Some(UnitState { stance, ..Default::default() }),
+            // spawn "long out of combat" so stealth units start hidden and regeneration works
+            unit: Some(UnitState { stance, since_combat: 1.0e3, ..Default::default() }),
             building: None,
             dead: false,
         };
@@ -507,6 +516,9 @@ impl World {
                                 be.b_mut().garrison.retain(|g| *g != id);
                             }
                         }
+                        if matches!(us.order, Order::WorkRare { .. }) && e.owner != NEUTRAL {
+                            self.players[e.owner as usize].mods_dirty = true;
+                        }
                         if let Order::Gather { building } = us.order {
                             if let Some(be) = self.entities.get_mut(building) {
                                 if let Some(bs) = be.building.as_mut() {
@@ -584,21 +596,19 @@ impl World {
                     }
                 }
             }
-            // rare resources currently worked (by WorkRare order)
+            // rare resources currently worked by a caravan standing on them (one rule
+            // shared with the economy, which flags `mods_dirty` when the set changes)
             let mut rares_worked: Vec<u8> = Vec::new();
             for e in self.entities.iter() {
                 if e.owner as usize == pi {
-                    if let Some(Order::WorkRare { tile }) = e.unit.as_ref().map(|u| &u.order) {
-                        if self.map.in_bounds(tile.x, tile.y) {
-                            if let Some(DepositKind::Rare(r)) = self.map.tile(tile.x, tile.y).deposit {
-                                if !rares_worked.contains(&r) {
-                                    rares_worked.push(r);
-                                }
-                            }
+                    if let Some(r) = crate::systems::economy::worked_rare(defs, self, e) {
+                        if !rares_worked.contains(&r) {
+                            rares_worked.push(r);
                         }
                     }
                 }
             }
+            rares_worked.sort_unstable();
             for r in &rares_worked {
                 if let Some(rd) = defs.rares.get(*r as usize) {
                     extra.extend(rd.effects.iter());

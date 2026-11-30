@@ -1,0 +1,26 @@
+# Baseline (commit c2a9960), 4 shared cores at a load average of about 3.
+# scripts/explore_bench.sh perf   (one thread, 7 repeats; 11 s wall time)
+perf: 20 scouts on a Huge Continental map (seed 31), 5 game minutes, idle vs exploring, 7 repeats, 1 thread(s)
+  run 1 idle      mean 0.049 ms  p99 0.29 ms  worst 3.04 ms
+  run 1 exploring mean 0.147 ms  p99 1.88 ms  worst 5.67 ms  (20 finished, 89% of the map explored)
+  run 2 idle      mean 0.048 ms  p99 0.25 ms  worst 1.26 ms
+  run 2 exploring mean 0.181 ms  p99 2.40 ms  worst 8.45 ms  (20 finished, 89% of the map explored)
+  run 3 idle      mean 0.047 ms  p99 0.24 ms  worst 1.80 ms
+  run 3 exploring mean 0.158 ms  p99 2.00 ms  worst 12.83 ms  (20 finished, 89% of the map explored)
+  run 4 idle      mean 0.046 ms  p99 0.26 ms  worst 2.83 ms
+  run 4 exploring mean 0.147 ms  p99 1.85 ms  worst 5.90 ms  (20 finished, 89% of the map explored)
+  run 5 idle      mean 0.044 ms  p99 0.21 ms  worst 0.49 ms
+  run 5 exploring mean 0.158 ms  p99 1.92 ms  worst 5.80 ms  (20 finished, 89% of the map explored)
+  run 6 idle      mean 0.048 ms  p99 0.24 ms  worst 1.09 ms
+  run 6 exploring mean 0.157 ms  p99 2.26 ms  worst 7.05 ms  (20 finished, 89% of the map explored)
+  run 7 idle      mean 0.036 ms  p99 0.17 ms  worst 1.41 ms
+  run 7 exploring mean 0.185 ms  p99 2.46 ms  worst 7.68 ms  (20 finished, 89% of the map explored)
+median: idle mean 0.047 ms, p99 0.24, worst 1.41; exploring mean 0.158 ms, p99 2.00, worst 7.05; exploring costs 0.111 ms per tick
+lowest mean (least disturbed by other load): idle 0.036 ms, exploring 0.147 ms; worst tick of all exploring runs 12.83 ms (the tick period is 50 ms)
+
+# cargo test --release -p sovereign-sim --test explore -- --ignored --nocapture --test-threads=1 twenty_explorers
+# (the game's global thread pool; two runs)
+single searches (median of 20): first pick 0.21 ms / 2642 tiles; after a minute 0.25 ms / 3699 tiles; map-wide (done) 0.00 ms / 25 tiles
+Huge Continental, 5 game minutes: 20 idle scouts worst tick 6.10 ms, mean 0.285 ms; 20 explorers worst 8.13 ms, mean 0.401 ms (1220 picks, 20 finished, 89% of the map explored)
+single searches (median of 20): first pick 0.16 ms / 2642 tiles; after a minute 0.25 ms / 3699 tiles; map-wide (done) 0.00 ms / 25 tiles
+Huge Continental, 5 game minutes: 20 idle scouts worst tick 1.84 ms, mean 0.305 ms; 20 explorers worst 8.18 ms, mean 0.441 ms (1220 picks, 20 finished, 89% of the map explored)

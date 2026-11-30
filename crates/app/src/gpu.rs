@@ -1,14 +1,13 @@
 //! GPU device setup. On macOS wgpu selects the Metal backend; on Linux (CI /
 //! headless screenshots) Vulkan, including the software lavapipe driver.
 
-use std::sync::Arc;
-
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// MSAA sample count for the 3D scene.
 pub const MSAA: u32 = 4;
 
 pub struct Gpu {
-    pub instance: wgpu::Instance,
+    /// Kept alive for as long as the device (surfaces are created from it).
+    _instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -33,7 +32,7 @@ impl Gpu {
             ..Default::default()
         }))
         .expect("failed to create GPU device");
-        Gpu { instance, adapter, device, queue }
+        Gpu { _instance: instance, adapter, device, queue }
     }
 
     pub fn new_instance() -> wgpu::Instance {
@@ -69,5 +68,3 @@ impl SceneTargets {
         SceneTargets { size: (w, h), msaa_color: mk("msaa-color", format), depth: mk("depth", DEPTH_FORMAT) }
     }
 }
-
-pub type SharedGpu = Arc<Gpu>;
