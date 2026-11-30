@@ -11,7 +11,7 @@
 //! `scripts/check_audio.py DIR` re-checks the WAV files independently.
 
 use super::director::{Director, Sink, View};
-use super::mixer::{Bus, Cmd, Mixer, CEILING};
+use super::mixer::{Bus, Cmd, KindStats, Mixer, CEILING, N_SFX};
 use super::music::{MusicPlayer, MusicScene};
 use super::sfx::{self, Bank, Sfx, Sound};
 use super::{volume_gain, wav};
@@ -167,6 +167,10 @@ pub struct Battle {
     pub units: usize,
     /// Attack, Hit and Died events seen.
     pub combat: [usize; 3],
+    /// Per effect: (requested, held back by the director's voice budget).
+    pub per_kind: Vec<(u32, u32)>,
+    /// Per effect: the mixer's voice counters.
+    pub kinds: [KindStats; N_SFX],
 }
 
 fn spawn_army(defs: &Defs, w: &mut World, p: PlayerId, center: Vec2, facing: f32, wave: u32) -> Vec<EntityId> {
@@ -337,21 +341,297 @@ pub fn battle(defs: &Arc<Defs>, bank: &Arc<Bank>, rate: u32, secs: f32) -> Battl
     }
     mix.truncate(total_frames * 2);
     super::dsp::fades(&mut mix, 2, rate as f32, 0.002, 0.3);
-    Battle { mix, block_us, events, stats: mixer.stats, requested: director.requested, admitted: director.admitted, limited: director.limited, max_intensity, units, combat }
+    Battle {
+        mix,
+        block_us,
+        events,
+        stats: mixer.stats,
+        requested: director.requested,
+        admitted: director.admitted,
+        limited: director.limited,
+        max_intensity,
+        units,
+        combat,
+        per_kind: director.per_kind.clone(),
+        kinds: mixer.kinds,
+    }
 }
 
-/// Mean cost (µs) of one 512-frame callback for a mixer set up by `prep`,
-/// optionally re-triggering `voices` long sounds so the pool stays full.
-fn bench(rate: u32, bank: &Arc<Bank>, music: bool, voices: usize) -> f32 {
+/// `--render-audio DIR --match-minutes M`: an AI-versus-AI match played through
+/// the real simulation, director, music and mixer, spectated from player 0's
+/// eyes with a camera that drifts to the latest fighting it can see. Music
+/// follows the viewer's era and the director's intensity like the game does,
+/// and switches to Victory/Defeat when the match ends. Writes the minute with
+/// the most combat to `DIR/ai_match.wav` and appends a summary to the report.
+pub fn ai_match(dir: &Path, defs: &Arc<Defs>, bank: &Arc<Bank>, rate: u32, minutes: f32, seed: u64) -> Result<String, String> {
+    let mut setup = MatchSetup { seed, ..Default::default() };
+    for (i, p) in setup.players.iter_mut().enumerate() {
+        p.controller = Controller::Ai { difficulty: Difficulty::Hard, personality: Personality::ALL[(i + 1) % Personality::ALL.len()] };
+    }
+    let mut game = Game::new(defs.clone(), setup);
+    let viewer: PlayerId = 0;
+    let mut camera = Camera::default();
+    let start = game.world.player(viewer).capital.and_then(|c| game.world.entities.get(c)).map_or(Vec2::splat(64.0), |e| e.pos);
+    camera.jump_to(start);
+    camera.distance = 46.0;
+    camera.zoom_target = 46.0;
+    let screen = Vec2::new(1600.0, 900.0);
+
+    let mut mixer = Mixer::new(rate, None, None);
+    mixer.command(Cmd::Bank(bank.clone()));
+    let mut music = Box::new(MusicPlayer::new(rate, seed));
+    music.set_scene(MusicScene::Game);
+    mixer.command(Cmd::Music(music));
+    for (bus, v) in [(Bus::Music, 0.6), (Bus::Effects, 0.8), (Bus::Interface, 0.7), (Bus::Ambience, 0.6)] {
+        mixer.command(Cmd::Bus(bus, volume_gain(v)));
+    }
+    mixer.command(Cmd::Master(volume_gain(0.8)));
+    let mut director = Director::new(seed ^ 0x5eed);
+    director.set_bank(bank.clone());
+
+    let fps = 60.0f32;
+    let total_frames = (minutes * 60.0 * rate as f32) as usize;
+    let win = rate as usize * 60;
+    // the last minute of audio (ring), the busiest minute so far, combat per second
+    let mut ring = vec![0.0f32; win * 2];
+    let mut ring_pos = 0usize;
+    let mut best: (usize, Vec<f32>) = (0, Vec::new());
+    let mut attacks_per_sec: Vec<usize> = Vec::new();
+    let mut sec_attacks = 0usize;
+    let mut sec_frames = 0usize;
+    let mut block = vec![0.0f32; 512 * 2];
+    let (mut done, mut due, mut sim_acc, mut t) = (0usize, 0.0f32, 0.0f32, 0.0f64);
+    let (mut events, mut era_sent, mut eras) = (0usize, u8::MAX, Vec::new());
+    let mut intense_s = 0.0f32;
+    let mut peak = 0.0f32;
+    let mut ended: Option<(f64, bool)> = None;
+    let mut seen_fight = start;
+    while done < total_frames {
+        sim_acc += 1.0 / fps;
+        while sim_acc >= game.dt() && ended.is_none() {
+            game.step();
+            sim_acc -= game.dt();
+        }
+        let evs = game.world.drain_events();
+        events += evs.len();
+        // the camera drifts toward fighting the viewer can see
+        let mut sum = Vec2::ZERO;
+        let mut n = 0.0;
+        for e in &evs {
+            if let GameEvent::Attack { to, .. } = e {
+                sec_attacks += 1;
+                if game.world.fog.visible_pos(viewer, *to) {
+                    sum += *to;
+                    n += 1.0;
+                }
+            }
+        }
+        if n > 0.0 {
+            seen_fight = sum / n;
+        }
+        let tgt = camera.target;
+        camera.target = tgt + (seen_fight - tgt) * (1.0 - (-1.0 / (fps * 1.5)).exp());
+        {
+            let view = View { defs, world: &game.world, viewer, camera: &camera, screen };
+            director.world_frame(&view, &evs, 1.0 / fps, t, &mut Direct(&mut mixer));
+        }
+        let era = game.world.player(viewer).era;
+        if era != era_sent {
+            era_sent = era;
+            eras.push((t, era));
+            mixer.command(Cmd::MusicEra(era));
+        }
+        mixer.command(Cmd::MusicIntensity(director.intensity()));
+        if director.intensity() > 0.5 {
+            intense_s += 1.0 / fps;
+        }
+        if ended.is_none() && game.world.outcome.is_some() {
+            let won = game.world.outcome.as_ref().is_some_and(|o| o.winning_team == Some(game.world.player(viewer).team));
+            ended = Some((t, won));
+            mixer.command(Cmd::MusicScene(if won { MusicScene::Victory } else { MusicScene::Defeat }));
+        }
+        due += rate as f32 / fps;
+        while due >= 512.0 && done < total_frames {
+            mixer.render(&mut block, 2);
+            peak = peak.max(block.iter().fold(0.0f32, |m, x| m.max(x.abs())));
+            for f in block.chunks_exact(2) {
+                ring[ring_pos * 2] = f[0];
+                ring[ring_pos * 2 + 1] = f[1];
+                ring_pos = (ring_pos + 1) % win;
+            }
+            done += 512;
+            sec_frames += 512;
+            due -= 512.0;
+            if sec_frames >= rate as usize {
+                sec_frames -= rate as usize;
+                attacks_per_sec.push(sec_attacks);
+                sec_attacks = 0;
+                let k = attacks_per_sec.len();
+                if k >= 60 {
+                    let busy: usize = attacks_per_sec[k - 60..].iter().sum();
+                    if busy > best.0 + best.0 / 10 + 10 {
+                        let mut snap = Vec::with_capacity(win * 2);
+                        snap.extend_from_slice(&ring[ring_pos * 2..]);
+                        snap.extend_from_slice(&ring[..ring_pos * 2]);
+                        best = (busy, snap);
+                    }
+                }
+            }
+        }
+        t += 1.0 / fps as f64;
+        if let Some((te, _)) = ended {
+            if t > te + 20.0 {
+                break;
+            }
+        }
+    }
+    let mut out = String::new();
+    let _ = writeln!(out, "\nAI match (seed {seed}, {:.1} game minutes heard from player 0's eyes, camera following visible fighting):", t / 60.0);
+    let _ = writeln!(out, "  {} ticks, {events} simulation events; eras of the viewer: {}", game.world.tick, eras.iter().map(|(t, e)| format!("{e}@{:.0}s", t)).collect::<Vec<_>>().join(" "));
+    match ended {
+        Some((te, won)) => {
+            let _ = writeln!(out, "  match over at {:.1} min: {} (music switched to the {} scene)", te / 60.0, if won { "won" } else { "lost" }, if won { "Victory" } else { "Defeat" });
+        }
+        None => {
+            let _ = writeln!(out, "  match still running when the render stopped");
+        }
+    }
+    let s = mixer.stats;
+    let _ = writeln!(out, "  output peak {peak:.3} (ceiling {CEILING}), limiter min gain {:.2}; {} starts, {} stolen, {} refused, at most {} voices", s.limiter_min, s.played, s.stolen, s.dropped, s.max_active);
+    let _ = writeln!(out, "  music intensity above 0.5 for {:.0} s; {} sounds requested, {} played, {} held back by voice budgets", intense_s, director.requested, director.admitted, director.limited);
+    let mut kinds: Vec<(Sfx, KindStats)> = Sfx::ALL.iter().map(|&k| (k, mixer.kinds[k.index()])).filter(|(_, k)| k.started > 0).collect();
+    kinds.sort_by_key(|(_, k)| std::cmp::Reverse(k.started));
+    let _ = writeln!(out, "  most played: {}", kinds.iter().take(14).map(|(s, k)| format!("{} {} ({} stolen, {} refused)", s.info().name, k.started, k.stolen, k.dropped)).collect::<Vec<_>>().join(", "));
+    if !best.1.is_empty() {
+        super::dsp::fades(&mut best.1, 2, rate as f32, 0.01, 0.3);
+        let path = dir.join("ai_match.wav");
+        wav::write(&path, rate, 2, &best.1).map_err(|e| format!("{}: {e}", path.display()))?;
+        let _ = writeln!(out, "  busiest minute ({} attacks) written to ai_match.wav", best.0);
+    }
+    if !(peak <= CEILING + 1e-4) {
+        return Err(format!("AI match output peaked at {peak} above the ceiling"));
+    }
+    Ok(out)
+}
+
+/// The renderer's stress scene (8 players, one per era, 1600 units around a
+/// lake) ordered to attack-move into the middle, played through the real
+/// simulation, director and mixer for `secs` with the map revealed (so every
+/// fight on screen is heard) while the camera orbits the lake (Q/E yaw) and
+/// zooms in and out. Writes `DIR/stress_battle.wav` and returns a summary.
+pub fn stress_battle(dir: &Path, base: &Arc<Defs>, bank: &Arc<Bank>, rate: u32, secs: f32) -> Result<String, String> {
+    let sc = crate::render::showcase::build_stress(base);
+    let defs = Arc::new(sc.defs);
+    let mut game = Game::new(defs.clone(), MatchSetup { seed: 9, reveal_map: true, ..Default::default() });
+    game.world = sc.world;
+    game.world.fog.reveal_all = true;
+    game.ai = (0..game.world.players.len()).map(|_| None).collect();
+    game.world.refresh_mods(&defs);
+    game.world.rebuild_spatial(&defs);
+    let center = sc.focus;
+    for p in 0..game.world.players.len() as PlayerId {
+        let units: Vec<EntityId> = game.world.owned(p).filter(|e| e.unit_type().is_some()).map(|e| e.id).collect();
+        game.command(p, Command::Move { units, target: center, queue: false, attack_move: true });
+    }
+    let mut camera = Camera::default();
+    camera.jump_to(center);
+    let screen = Vec2::new(1600.0, 900.0);
+    let mut mixer = Mixer::new(rate, None, None);
+    mixer.command(Cmd::Bank(bank.clone()));
+    let mut music = Box::new(MusicPlayer::new(rate, 4));
+    music.set_scene(MusicScene::Game);
+    music.set_era(7);
+    mixer.command(Cmd::Music(music));
+    for (bus, v) in [(Bus::Music, 0.6), (Bus::Effects, 0.8), (Bus::Interface, 0.7), (Bus::Ambience, 0.6)] {
+        mixer.command(Cmd::Bus(bus, volume_gain(v)));
+    }
+    mixer.command(Cmd::Master(volume_gain(0.8)));
+    let mut director = Director::new(11);
+    director.set_bank(bank.clone());
+    let fps = 60.0f32;
+    let total = (secs * rate as f32) as usize;
+    let mut mix = Vec::with_capacity(total * 2 + 1024);
+    let mut block = vec![0.0f32; 512 * 2];
+    let (mut due, mut sim_acc, mut t) = (0.0f32, 0.0f32, 0.0f64);
+    let mut attacks = 0usize;
+    while mix.len() < total * 2 {
+        sim_acc += 1.0 / fps;
+        while sim_acc >= game.dt() {
+            game.step();
+            sim_acc -= game.dt();
+        }
+        let evs = game.world.drain_events();
+        attacks += evs.iter().filter(|e| matches!(e, GameEvent::Attack { .. })).count();
+        // orbit and breathe: a full turn every 40 s, zoom between 30 and 110
+        camera.yaw = t as f32 * std::f32::consts::TAU / 40.0;
+        camera.distance = 70.0 + 40.0 * (t as f32 * 0.21).sin();
+        camera.zoom_target = camera.distance;
+        {
+            let view = View { defs: &defs, world: &game.world, viewer: 0, camera: &camera, screen };
+            director.world_frame(&view, &evs, 1.0 / fps, t, &mut Direct(&mut mixer));
+        }
+        mixer.command(Cmd::MusicIntensity(director.intensity()));
+        due += rate as f32 / fps;
+        while due >= 512.0 {
+            mixer.render(&mut block, 2);
+            mix.extend_from_slice(&block);
+            due -= 512.0;
+        }
+        t += 1.0 / fps as f64;
+    }
+    mix.truncate(total * 2);
+    super::dsp::fades(&mut mix, 2, rate as f32, 0.002, 0.3);
+    let peak = mix.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    let rms = (mix.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / mix.len().max(1) as f64).sqrt() as f32;
+    let path = dir.join("stress_battle.wav");
+    wav::write(&path, rate, 2, &mix).map_err(|e| format!("{}: {e}", path.display()))?;
+    let st = mixer.stats;
+    let mut out = String::new();
+    let _ = writeln!(out, "\nStress battle: {secs:.0} s, 8 players (one per era), 1600 units, {attacks} attacks, camera orbiting and zooming; written to stress_battle.wav");
+    let _ = writeln!(
+        out,
+        "  output peak {peak:.3} (ceiling {CEILING}), RMS {:.1} dBFS, limiter min gain {:.2}; {} sounds requested, {} played, {} held back; mixer {} stolen, {} refused, at most {} voices",
+        20.0 * rms.max(1e-9).log10(),
+        st.limiter_min,
+        director.requested,
+        director.admitted,
+        director.limited,
+        st.stolen,
+        st.dropped,
+        st.max_active
+    );
+    let mut kinds: Vec<(Sfx, KindStats)> = Sfx::ALL.iter().map(|&k| (k, mixer.kinds[k.index()])).filter(|(_, k)| k.started + k.dropped > 0).collect();
+    kinds.sort_by_key(|(_, k)| std::cmp::Reverse(k.started));
+    let _ = writeln!(out, "  most played: {}", kinds.iter().take(16).map(|(s, k)| format!("{} {} ({}/{} stolen/refused)", s.info().name, k.started, k.stolen, k.dropped)).collect::<Vec<_>>().join(", "));
+    if !(peak <= CEILING + 1e-4) || !mix.iter().all(|x| x.is_finite()) {
+        return Err(format!("stress battle output peaked at {peak} (ceiling {CEILING})"));
+    }
+    Ok(out)
+}
+
+/// Cost of one 512-frame callback (µs: mean, 99th percentile, max) for a mixer
+/// with the given music (scene, era, intensity; warmed up for 30 s so the
+/// intensity smoothing and the layers have settled), re-triggering `voices`
+/// long sounds so the pool stays full.
+fn bench(rate: u32, bank: &Arc<Bank>, music: Option<(MusicScene, u8, f32)>, voices: usize) -> (f32, f32, f32) {
     let mut m = Mixer::new(rate, None, None);
     m.command(Cmd::Bank(bank.clone()));
     m.command(Cmd::Master(1.0));
-    if music {
-        m.command(Cmd::Music(Box::new(MusicPlayer::new(rate, 1))));
-    }
     let mut buf = vec![0.0f32; 1024];
-    let mut total = 0.0f32;
-    let blocks = 1500;
+    if let Some((scene, era, intensity)) = music {
+        let mut p = Box::new(MusicPlayer::new(rate, 1));
+        p.set_scene(scene);
+        p.set_era(era);
+        p.set_intensity(intensity);
+        let mut warm = vec![0.0f32; rate as usize / 10 * 2];
+        for _ in 0..300 {
+            warm.fill(0.0);
+            p.render(&mut warm);
+        }
+        m.command(Cmd::Music(p));
+    }
+    let blocks = 2000;
+    let mut t_us = Vec::with_capacity(blocks);
     for b in 0..blocks {
         while m.active_voices() < voices {
             let k = m.active_voices();
@@ -360,10 +640,11 @@ fn bench(rate: u32, bank: &Arc<Bank>, music: bool, voices: usize) -> f32 {
         let t = Instant::now();
         m.render(&mut buf, 2);
         if b >= 100 {
-            total += t.elapsed().as_secs_f32() * 1e6;
+            t_us.push(t.elapsed().as_secs_f32() * 1e6);
         }
     }
-    total / (blocks - 100) as f32
+    let mean = t_us.iter().sum::<f32>() / t_us.len() as f32;
+    (mean, pct(&mut t_us, 0.99), pct(&mut t_us, 1.0))
 }
 
 fn pct(v: &mut [f32], p: f32) -> f32 {
@@ -375,7 +656,7 @@ fn pct(v: &mut [f32], p: f32) -> f32 {
 }
 
 /// `--render-audio DIR`: write every effect, the battle mix and a report.
-pub fn run(dir: &Path, defs: Arc<Defs>) -> Result<(), String> {
+pub fn run(dir: &Path, defs: Arc<Defs>, match_minutes: f32, seed: u64) -> Result<(), String> {
     let rate = 48000;
     let sfx_dir = dir.join("sfx");
     std::fs::create_dir_all(&sfx_dir).map_err(|e| format!("{}: {e}", sfx_dir.display()))?;
@@ -424,17 +705,61 @@ pub fn run(dir: &Path, defs: Arc<Defs>) -> Result<(), String> {
         if cfg!(debug_assertions) { "debug" } else { "release" }
     );
     let _ = writeln!(report, "  battle wall time {wall:.1} s (simulation + director + mixer)");
-    let (empty, music, voices) = (bench(rate, &bank, false, 0), bench(rate, &bank, true, 0), bench(rate, &bank, false, super::mixer::MAX_VOICES));
+    // which sounds got through: the director's budget first, then the mixer's voice pool
+    let _ = writeln!(report, "\n  {:<20} {:>9} {:>8} {:>8} {:>8} {:>8}", "effect", "requested", "budget", "voiced", "stolen", "refused");
+    for &s in Sfx::ALL {
+        let (req, lim) = b.per_kind[s.index()];
+        let k = b.kinds[s.index()];
+        if req > 0 || k.started > 0 {
+            let _ = writeln!(report, "  {:<20} {:>9} {:>8} {:>8} {:>8} {:>8}", s.info().name, req, lim, k.started, k.stolen, k.dropped);
+        }
+    }
+    let mx = super::mixer::MAX_VOICES;
+    let (empty, _, _) = bench(rate, &bank, None, 0);
+    let (voices, _, _) = bench(rate, &bank, None, mx);
+    let (menu, _, _) = bench(rate, &bank, Some((MusicScene::Menu, 0, 0.0)), 0);
+    let (calm, _, _) = bench(rate, &bank, Some((MusicScene::Game, 3, 0.0)), 0);
+    let (battle7, _, _) = bench(rate, &bank, Some((MusicScene::Game, 7, 1.0)), 0);
+    let (heavy, heavy99, heavy_max) = bench(rate, &bank, Some((MusicScene::Game, 7, 1.0)), mx);
+    let p = |us: f32| us / budget_us * 100.0;
     let _ = writeln!(
         report,
-        "  breakdown per 512 frames: buses + compressor + limiter {empty:.1} µs, music placeholder {:.1} µs, {} voices {:.1} µs ({:.2} µs per voice)",
-        music - empty,
-        super::mixer::MAX_VOICES,
+        "\n  cost per 512 frames: buses + compressor + limiter {empty:.1} µs; {mx} voices +{:.1} µs ({:.2} µs per voice); music: menu +{:.1} µs, Medieval calm +{:.1} µs, Information battle +{:.1} µs",
         voices - empty,
-        (voices - empty) / super::mixer::MAX_VOICES as f32
+        (voices - empty) / mx as f32,
+        menu - empty,
+        calm - empty,
+        battle7 - empty
     );
+    let _ = writeln!(
+        report,
+        "  heaviest case ({mx} voices + Information-era battle music): mean {heavy:.1} µs ({:.2} % of the buffer), p99 {heavy99:.1} µs ({:.2} %), max {heavy_max:.1} µs ({:.1} %)",
+        p(heavy),
+        p(heavy99),
+        p(heavy_max)
+    );
+    let mut match_err = None;
+    match stress_battle(dir, &defs, &bank, rate, 60.0) {
+        Ok(s) => report.push_str(&s),
+        Err(e) => {
+            let _ = writeln!(report, "\nStress battle FAILED: {e}");
+            match_err = Some(e);
+        }
+    }
+    if match_minutes > 0.0 {
+        match ai_match(dir, &defs, &bank, rate, match_minutes, seed) {
+            Ok(s) => report.push_str(&s),
+            Err(e) => {
+                let _ = writeln!(report, "\nAI match FAILED: {e}");
+                match_err = Some(e);
+            }
+        }
+    }
     let _ = writeln!(report, "\n{} of {count} effect buffers have problems; battle mix {}", failures, if battle_ok { "ok" } else { "FAILED" });
     std::fs::write(dir.join("report.txt"), &report).map_err(|e| e.to_string())?;
+    if let Some(e) = match_err {
+        return Err(e);
+    }
     print!("{report}");
     if failures > 0 || !battle_ok {
         return Err(format!("{failures} effect buffers failed the checks (see report.txt)"));
@@ -481,6 +806,30 @@ mod tests {
             let diff: f32 = a[..n].iter().zip(&b[..n]).map(|(x, y)| (x - y).abs()).sum::<f32>() / n as f32;
             assert!(diff > 1e-3, "{:?} variations are identical", s);
         }
+    }
+
+    #[test]
+    fn ai_match_render_runs_the_simulation() {
+        let defs = Arc::new(sovereign_sim::data::load_embedded());
+        let rate = 16000;
+        let bank = Arc::new(sfx::build_only(rate, &[Sfx::Hammer, Sfx::TrainCivilian, Sfx::BuildPlace]));
+        let dir = std::env::temp_dir().join(format!("sovereign-ai-match-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = ai_match(&dir, &defs, &bank, rate, 1.5, 3).expect("renders under the ceiling");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(r.contains(" 1800 ticks"), "the simulation ran 90 s: {r}");
+    }
+
+    #[test]
+    fn stress_battle_of_every_era_stays_under_the_ceiling() {
+        let defs = Arc::new(sovereign_sim::data::load_embedded());
+        let rate = 16000;
+        let bank = Arc::new(sfx::build_only(rate, &[Sfx::MeleeSteel, Sfx::BowRelease, Sfx::RifleShot, Sfx::CannonBoom, Sfx::Explosion, Sfx::UnitDeath, Sfx::BulletImpact]));
+        let dir = std::env::temp_dir().join(format!("sovereign-stress-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = stress_battle(&dir, &defs, &bank, rate, 3.0).expect("renders under the ceiling");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!r.contains(" 0 attacks"), "{r}");
     }
 
     #[test]

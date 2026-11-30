@@ -20,14 +20,52 @@ use std::sync::{Arc, Mutex};
 pub type SharedMixer = Arc<Mutex<Box<Mixer>>>;
 
 /// Fill `out` from the mixer; silence if it is unavailable or panicked.
+/// After a panic the mixer's state is suspect, so `dead` keeps it silent for
+/// the rest of the stream instead of panicking (and printing) every callback.
 #[allow(dead_code)]
-fn fill(mixer: &SharedMixer, out: &mut [f32], channels: usize) {
+fn fill(mixer: &SharedMixer, out: &mut [f32], channels: usize, dead: &mut bool) {
+    if *dead {
+        out.fill(0.0);
+        return;
+    }
     let ok = match mixer.try_lock() {
-        Ok(mut m) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.render(out, channels))).is_ok(),
+        Ok(mut m) => {
+            let r = flush_denormals(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.render(out, channels))).is_ok());
+            *dead = !r;
+            r
+        }
         Err(_) => false,
     };
     if !ok {
         out.fill(0.0);
+    }
+}
+
+/// Run `f` with denormal numbers flushed to zero (FPCR.FZ on AArch64), so
+/// decaying filter, envelope and reverb states never hit slow subnormal
+/// arithmetic; the thread's previous mode is restored afterwards. Elsewhere the
+/// DSP code's own anti-denormal measures apply and `f` runs unchanged.
+#[allow(dead_code)]
+#[inline]
+fn flush_denormals<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let old: u64;
+        // SAFETY: reading and writing FPCR only changes this thread's floating-point
+        // mode (bit 24 = flush-to-zero); it is restored before returning.
+        unsafe {
+            std::arch::asm!("mrs {}, fpcr", out(reg) old, options(nomem, nostack, preserves_flags));
+            std::arch::asm!("msr fpcr, {}", in(reg) old | (1 << 24), options(nomem, nostack, preserves_flags));
+        }
+        let r = f();
+        unsafe {
+            std::arch::asm!("msr fpcr, {}", in(reg) old, options(nomem, nostack, preserves_flags));
+        }
+        r
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        f()
     }
 }
 
@@ -82,6 +120,7 @@ mod imp {
     {
         let channels = cfg.channels as usize;
         let mut scratch = vec![0.0f32; SCRATCH];
+        let mut dead = false;
         let err_flag = failed.clone();
         dev.build_output_stream::<T, _, _>(
             cfg,
@@ -92,7 +131,7 @@ mod imp {
                     if n == 0 {
                         break;
                     }
-                    fill(&mixer, &mut scratch[..n], channels);
+                    fill(&mixer, &mut scratch[..n], channels, &mut dead);
                     for (o, s) in out[done..done + n].iter_mut().zip(&scratch[..n]) {
                         *o = convert(*s);
                     }
@@ -120,9 +159,11 @@ mod imp {
         let cfg = sup.config();
         let rate = cfg.sample_rate;
         let name = dev.description().map(|d| d.to_string()).unwrap_or_else(|_| "output".into());
-        // no stream exists yet, so this lock is free
+        // no stream exists yet, so this lock is free; sounds requested before a
+        // failed stream died are stale by now (settings and objects still apply)
         if let Ok(mut m) = mixer.lock() {
             m.set_rate(rate);
+            m.drain_stale();
         }
         let failed = Arc::new(AtomicBool::new(false));
         let m = mixer.clone();

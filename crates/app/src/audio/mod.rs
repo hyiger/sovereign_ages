@@ -77,27 +77,68 @@ fn take_cues() -> Vec<Cue> {
     CUES.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
 
+/// Music bus gain from which the score is taken to be heard (slider at 20 %).
+const MUSIC_AUDIBLE: f32 = 0.04;
+
 /// Perceptual volume (slider 0..1) to linear gain.
 pub fn volume_gain(v: f32) -> f32 {
     let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
     v * v
 }
 
+/// Sound effects are synthesized at most at this rate; a faster device (96 kHz
+/// interfaces) plays them through the mixer's resampler, which keeps the bank's
+/// memory and start-up time bounded.
+const MAX_BANK_RATE: u32 = 48_000;
+
 struct Live {
     mixer: SharedMixer,
     tx: ring::Producer<Cmd>,
     garbage: ring::Consumer<Garbage>,
     device: Option<backend::Device>,
+    /// Output rate of the open device (or of the last one).
     rate: u32,
+    /// Rate the current (or pending) sound bank is synthesized at.
+    bank_rate: u32,
+    /// Seed of the music (kept when the player is rebuilt for a new rate).
+    seed: u64,
+    /// Objects that did not fit into a full ring; retried every frame.
+    pending_bank: Option<Arc<Bank>>,
+    pending_music: Option<Box<MusicPlayer>>,
     check_at: Instant,
     warned: bool,
+}
+
+impl Live {
+    /// Push a command; false when the ring is full (the command is dropped).
+    fn try_send(&mut self, c: Cmd) -> bool {
+        self.tx.push(c).is_ok()
+    }
+
+    /// Hand a new music player or bank to the audio thread (kept for a retry if the ring is full).
+    fn retry_pending(&mut self) {
+        if let Some(m) = self.pending_music.take() {
+            if let Err(Cmd::Music(m)) = self.tx.push(Cmd::Music(m)) {
+                self.pending_music = Some(m);
+            }
+        }
+        if let Some(b) = self.pending_bank.take() {
+            if let Err(Cmd::Bank(b)) = self.tx.push(Cmd::Bank(b)) {
+                self.pending_bank = Some(b);
+            }
+        }
+    }
 }
 
 impl Sink for Live {
     fn send(&mut self, c: Cmd) {
         // a full ring drops the command (on this thread)
-        let _ = self.tx.push(c);
+        let _ = self.try_send(c);
     }
+}
+
+fn bank_rate_for(device_rate: u32) -> u32 {
+    device_rate.clamp(8_000, MAX_BANK_RATE)
 }
 
 /// What the client looked like last frame (to detect changes).
@@ -173,8 +214,9 @@ impl Audio {
     }
 
     /// Open the default output device and start synthesizing the sound bank in
-    /// the background. Falls back to the null backend when no device opens.
-    pub fn start() -> Audio {
+    /// the background. Without a device the game stays silent (and on macOS
+    /// keeps looking for one every few seconds); nothing here blocks or panics.
+    pub fn start(music_seed: u64) -> Audio {
         let mut a = Audio::null();
         if backend::disabled_by_env() {
             eprintln!("[audio] disabled by SOVEREIGN_NO_AUDIO");
@@ -183,19 +225,62 @@ impl Audio {
         let (tx, rx) = ring::ring::<Cmd>(2048);
         let (gtx, grx) = ring::ring::<Garbage>(32);
         let mixer: SharedMixer = Arc::new(Mutex::new(Mixer::new(48000, Some(rx), Some(gtx))));
-        match backend::open(&mixer) {
+        let seed = music_seed;
+        let mut live = Live {
+            mixer,
+            tx,
+            garbage: grx,
+            device: None,
+            rate: 0,
+            bank_rate: 0,
+            seed,
+            pending_bank: None,
+            pending_music: None,
+            check_at: Instant::now(),
+            warned: false,
+        };
+        match backend::open(&live.mixer) {
             Ok(dev) => {
-                let rate = dev.rate();
-                eprintln!("[audio] output: {} at {rate} Hz", dev.name());
-                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(1);
-                let mut live = Live { mixer, tx, garbage: grx, device: Some(dev), rate, check_at: Instant::now() + Duration::from_secs(2), warned: false };
-                live.send(Cmd::Music(Box::new(MusicPlayer::new(rate, seed))));
-                a.bank_rx = spawn_bank(rate);
-                a.live = Some(live);
+                eprintln!("[audio] output: {} at {} Hz", dev.name(), dev.rate());
+                a.device_opened(&mut live, dev);
             }
-            Err(e) => eprintln!("[audio] {e}"),
+            Err(e) => {
+                eprintln!("[audio] {e}");
+                if !cfg!(target_os = "macos") {
+                    // no backend on this platform: stay on the null backend for good
+                    return a;
+                }
+                live.warned = true;
+                live.check_at = Instant::now() + Duration::from_secs(5);
+            }
         }
+        a.live = Some(live);
         a
+    }
+
+    /// A stream is running on `dev`: give the audio thread a music player and a
+    /// sound bank for the device's rate (when they are new or the rate changed)
+    /// and make the next frame resend every setting.
+    fn device_opened(&mut self, live: &mut Live, dev: backend::Device) {
+        let rate = dev.rate();
+        if rate != live.rate {
+            live.rate = rate;
+            live.pending_music = Some(Box::new(MusicPlayer::new(rate, live.seed)));
+            self.sent.scene = None;
+            self.sent.era = u8::MAX;
+            self.sent.intensity = -1.0;
+        }
+        let br = bank_rate_for(rate);
+        if br != live.bank_rate {
+            live.bank_rate = br;
+            self.bank_rx = spawn_bank(br);
+        }
+        live.device = Some(dev);
+        live.warned = false;
+        live.check_at = Instant::now() + Duration::from_secs(2);
+        self.sent.master = -1.0;
+        self.sent.bus = [-1.0; N_BUS];
+        live.retry_pending();
     }
 
     /// A device is open (sound can be heard).
@@ -226,10 +311,9 @@ impl Audio {
     /// Send the master gain now (focus changes can stop frames from running).
     fn push_master(&mut self) {
         let m = self.master_target();
-        if let Some(live) = self.live.as_mut() {
-            if (m - self.sent.master).abs() > 1e-4 {
+        if let Some(live) = self.live.as_mut().filter(|l| l.device.is_some()) {
+            if (m - self.sent.master).abs() > 1e-4 && live.try_send(Cmd::Master(m)) {
                 self.sent.master = m;
-                live.send(Cmd::Master(m));
             }
         }
     }
@@ -241,9 +325,9 @@ impl Audio {
         }
         self.shut = true;
         if let Some(live) = self.live.as_mut() {
-            live.send(Cmd::Master(0.0));
-            if live.device.is_some() {
-                std::thread::sleep(Duration::from_millis(120));
+            if live.device.is_some() && live.try_send(Cmd::Master(0.0)) {
+                // the master gain glides with a 50 ms time constant: -35 dB after 200 ms
+                std::thread::sleep(Duration::from_millis(200));
             }
             if let Some(mut d) = live.device.take() {
                 d.pause();
@@ -253,51 +337,43 @@ impl Audio {
     }
 
     fn housekeeping(&mut self) {
-        let Some(live) = self.live.as_mut() else { return };
+        let Some(mut live) = self.live.take() else { return };
         while live.garbage.pop().is_some() {}
         if let Some(rx) = &self.bank_rx {
             match rx.try_recv() {
-                Ok(bank) => {
+                // a bank for an older rate (the device changed meanwhile) is discarded
+                Ok(bank) if bank.rate == live.bank_rate => {
                     self.director.set_bank(bank.clone());
-                    live.send(Cmd::Bank(bank));
+                    live.pending_bank = Some(bank);
                     self.bank_rx = None;
                 }
-                Err(mpsc::TryRecvError::Disconnected) => self.bank_rx = None,
+                Ok(_) | Err(mpsc::TryRecvError::Disconnected) => self.bank_rx = None,
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
+        live.retry_pending();
         let now = Instant::now();
-        if now < live.check_at {
-            return;
-        }
-        live.check_at = now + Duration::from_secs(2);
-        let healthy = live.device.as_ref().is_some_and(|d| !d.failed());
-        if healthy {
-            return;
-        }
-        // drop the old stream first: its callback releases the mixer
-        live.device = None;
-        match backend::open(&live.mixer) {
-            Ok(d) => {
-                eprintln!("[audio] output: {} at {} Hz", d.name(), d.rate());
-                if d.rate() != live.rate {
-                    live.rate = d.rate();
-                    live.send(Cmd::Music(Box::new(MusicPlayer::new(live.rate, 7))));
-                    self.sent.scene = None;
-                    self.bank_rx = spawn_bank(live.rate);
+        if now >= live.check_at {
+            live.check_at = now + Duration::from_secs(2);
+            if !live.device.as_ref().is_some_and(|d| !d.failed()) {
+                // drop the old stream first: its callback releases the mixer
+                live.device = None;
+                match backend::open(&live.mixer) {
+                    Ok(d) => {
+                        eprintln!("[audio] output: {} at {} Hz", d.name(), d.rate());
+                        self.device_opened(&mut live, d);
+                    }
+                    Err(e) => {
+                        if !live.warned {
+                            eprintln!("[audio] {e}; silent until an output device is available");
+                            live.warned = true;
+                        }
+                        live.check_at = now + Duration::from_secs(5);
+                    }
                 }
-                live.device = Some(d);
-                live.warned = false;
-                self.sent.master = -1.0;
-            }
-            Err(e) => {
-                if !live.warned {
-                    eprintln!("[audio] {e}; silent until an output device is available");
-                    live.warned = true;
-                }
-                live.check_at = now + Duration::from_secs(5);
             }
         }
+        self.live = Some(live);
     }
 
     /// Per-frame update from the client state and this frame's egui output.
@@ -307,6 +383,10 @@ impl Audio {
             return;
         }
         self.housekeeping();
+        if self.live.as_ref().is_some_and(|l| l.device.is_none()) {
+            // nothing would hear it: skip the director until a device opens
+            return;
+        }
         let now = client.real_time as f64;
         let s = &client.settings;
         self.mute_in_background = s.mute_in_background;
@@ -339,12 +419,15 @@ impl Audio {
             if !x.spectating() {
                 Self::match_ui(director, live, &mut self.track, client, x, now, dt);
             }
-            // victory / defeat stinger, once
+            // victory / defeat, once. The score answers the end of a match with its
+            // own stinger (built from its main theme, in its key); a second brass
+            // fanfare in another key on top of it would clash, so the effect
+            // stinger only stands in when the music is turned (nearly) off.
             if let (Some((won, _)), false) = (&result, self.track.result_seen) {
                 self.track.result_seen = true;
-                let s = if *won { Sfx::Victory } else { Sfx::Defeat };
-                if director.play_2d(s, 1.0, 0.0, now, live) {
-                    director.music_duck_until = now + 4.5;
+                if volume_gain(s.music_volume) < MUSIC_AUDIBLE {
+                    let s = if *won { Sfx::Victory } else { Sfx::Defeat };
+                    director.play_2d(s, 1.0, 0.0, now, live);
                 }
                 director.stinger = true;
             }
@@ -362,18 +445,17 @@ impl Audio {
         }
 
         // ---- buses and music ------------------------------------------------
-        let duck_music = now < director.music_duck_until;
         let gains = [
-            volume_gain(s.music_volume) * if duck_music { 0.4 } else { 1.0 },
-            volume_gain(s.effects_volume) * if duck_fx { 0.3 } else { 1.0 },
+            volume_gain(s.music_volume) * director.music_duck_gain(now),
+            // an alert dips the battle by 4.4 dB for a moment so it is heard over it
+            volume_gain(s.effects_volume) * if duck_fx { 0.3 } else { 1.0 } * if now < director.fx_duck_until { 0.6 } else { 1.0 },
             volume_gain(s.interface_volume),
             volume_gain(s.ambience_volume) * if duck_fx { 0.5 } else { 1.0 },
         ];
         for b in Bus::ALL {
             let g = gains[b.idx()];
-            if (g - self.sent.bus[b.idx()]).abs() > 1e-4 {
+            if (g - self.sent.bus[b.idx()]).abs() > 1e-4 && live.try_send(Cmd::Bus(b, g)) {
                 self.sent.bus[b.idx()] = g;
-                live.send(Cmd::Bus(b, g));
             }
         }
         let scene = match client.mode {
@@ -386,21 +468,19 @@ impl Audio {
                 None => MusicScene::Menu,
             },
         };
-        if self.sent.scene != Some(scene) {
+        if self.sent.scene != Some(scene) && live.try_send(Cmd::MusicScene(scene)) {
             self.sent.scene = Some(scene);
-            live.send(Cmd::MusicScene(scene));
         }
         if let Some(x) = session.filter(|_| in_match) {
+            // the era of the player whose eyes we see through (the spectated player when spectating)
             let era = x.game.world.players.get(x.viewer as usize).map_or(0, |p| p.era);
-            if era != self.sent.era {
+            if era != self.sent.era && live.try_send(Cmd::MusicEra(era)) {
                 self.sent.era = era;
-                live.send(Cmd::MusicEra(era));
             }
         }
         let intensity = if in_match { director.intensity() } else { 0.0 };
-        if (intensity - self.sent.intensity).abs() > 0.01 || (intensity == 0.0 && self.sent.intensity != 0.0) {
+        if ((intensity - self.sent.intensity).abs() > 0.01 || (intensity == 0.0 && self.sent.intensity != 0.0)) && live.try_send(Cmd::MusicIntensity(intensity)) {
             self.sent.intensity = intensity;
-            live.send(Cmd::MusicIntensity(intensity));
         }
         self.push_master();
     }

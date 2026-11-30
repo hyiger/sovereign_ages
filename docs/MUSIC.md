@@ -29,20 +29,21 @@ m.render(&mut interleaved_stereo);              // ADDS into the buffer
   cannot exceed 0.79). Typical loudness: calm about -21 to -23 dBFS RMS, battle
   about -17 to -19 dBFS RMS, so effects can sit on top.
 
-### Driving it from the game (suggested)
+### How the game drives it (`audio/mod.rs`, `audio/director.rs`)
 
 | Game state | Call |
 |---|---|
-| main menu, setup, post-game screen | `set_scene(Menu)` |
+| main menu, setup | `set_scene(Menu)` |
 | Grand Campaign map | `set_scene(Campaign)` |
-| match running | `set_scene(Game)`, `set_era(viewer's era)` (also on `GameEvent::EraAdvanced` for the viewer) |
-| fighting near the viewer (`UnderAttack`, `Attack`/`Hit`/`Died` involving the viewer) | raise `set_intensity` toward 1, let it decay toward 0 over ~10-20 s of quiet |
-| `MatchOver` | `set_scene(Victory)` or `set_scene(Defeat)` |
+| match running | `set_scene(Game)`; `set_era` with the era of the viewer's `PlayerState` whenever it changes (so it follows `EraAdvanced`, loads and spectating) |
+| combat | `set_intensity` from the director: weighted combat sounds on screen per second (smoothed, rises in ~1.5 s, decays over ~9 s), held at least 0.4 for 15 s after the viewer is attacked |
+| match decided (in game and on the post-game screen) | `set_scene(Victory)` or `set_scene(Defeat)` from the viewer's result; the effect stinger only stands in when the music slider is below 20 % |
 
 The player smooths intensity itself (rises with a 6 s time constant, falls with
-18 s) and only changes level on bar lines with hysteresis, so feeding it a raw
-"fighting right now" value is fine. A seed that stays the same across launches
-(for example from the settings file) gives the player "their" main theme.
+18 s) and only changes level on bar lines with hysteresis. The seed is chosen
+at the first launch and kept in the settings file (`music_seed`), so the player
+keeps "their" main theme. Brass fanfares from the effects (era, wonder,
+government) duck the music bus to 0.2 while they sound.
 
 ## How it works
 

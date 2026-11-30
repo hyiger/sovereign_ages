@@ -59,5 +59,8 @@ cargo test -p sovereign-app
 ```
 
 Without speakers, `cargo run --release -p sovereign-app -- --render-audio out/`
-writes every sound effect and a 30-second simulated battle mix as WAV files plus a
-report, and `python3 scripts/check_audio.py out/` checks them.
+writes every sound effect, a 30-second simulated battle mix and a 60-second
+eight-era stress battle as WAV files plus a report (levels, which sounds got a
+voice, CPU cost per callback); add `--match-minutes 30` for an AI-versus-AI
+match. `python3 scripts/check_audio.py out/` checks the files, and
+`--render-music out/` renders the score's own test suite.

@@ -37,10 +37,16 @@ impl App {
     }
 }
 
-pub fn run(client: Client) {
+pub fn run(mut client: Client) {
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    let audio = Audio::start();
+    if client.settings.music_seed == 0 {
+        // first launch: pick the score's theme once and remember it
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+        client.settings.music_seed = t.max(1);
+        client.settings.save();
+    }
+    let audio = Audio::start(client.settings.music_seed);
     let mut app = App::new(client, audio);
     event_loop.run_app(&mut app).expect("run app");
     app.audio.shutdown();

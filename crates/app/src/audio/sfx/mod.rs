@@ -73,7 +73,7 @@ sfx_table! {
     CatapultRelease = "catapult_release", 3, Effects, -8.0, 4, 0.1, 0.5, 0.06;
     ShipCannon = "ship_cannon", 3, Effects, -4.0, 4, 0.1, 0.65, 0.05;
     NavalGun = "naval_gun", 2, Effects, -3.0, 3, 0.15, 0.7, 0.04;
-    RocketLaunch = "rocket_launch", 3, Effects, -7.0, 4, 0.08, 0.55, 0.06;
+    RocketLaunch = "rocket_launch", 3, Effects, -13.0, 4, 0.08, 0.55, 0.06;
     TorpedoLaunch = "torpedo_launch", 2, Effects, -9.0, 3, 0.15, 0.45, 0.05;
     Explosion = "explosion", 4, Effects, -4.0, 5, 0.06, 0.65, 0.07;
     BigExplosion = "big_explosion", 3, Effects, -2.0, 3, 0.12, 0.75, 0.05;
@@ -82,11 +82,11 @@ sfx_table! {
     BulletImpact = "bullet_impact", 4, Effects, -22.0, 4, 0.04, 0.15, 0.1;
     Splash = "splash", 3, Effects, -10.0, 4, 0.06, 0.4, 0.08;
     BuildingCollapse = "building_collapse", 3, Effects, -5.0, 2, 0.3, 0.8, 0.05;
-    UnitDeath = "unit_death", 4, Effects, -15.0, 5, 0.05, 0.3, 0.08;
+    UnitDeath = "unit_death", 4, Effects, -15.0, 5, 0.05, 0.55, 0.08;
     VehicleDeath = "vehicle_death", 2, Effects, -6.0, 3, 0.15, 0.6, 0.05;
-    ShipSink = "ship_sink", 2, Effects, -8.0, 2, 0.4, 0.6, 0.04;
-    PropFlyby = "prop_flyby", 2, Effects, -8.0, 2, 1.0, 0.5, 0.06;
-    JetFlyby = "jet_flyby", 2, Effects, -7.0, 2, 1.0, 0.5, 0.05;
+    ShipSink = "ship_sink", 2, Effects, -10.0, 2, 0.4, 0.6, 0.04;
+    PropFlyby = "prop_flyby", 2, Effects, -10.0, 2, 1.0, 0.5, 0.06;
+    JetFlyby = "jet_flyby", 2, Effects, -10.0, 2, 1.0, 0.5, 0.05;
     // ---- economy and progress
     BuildPlace = "build_place", 3, Effects, -10.0, 2, 0.1, 0.6, 0.04;
     Hammer = "hammer", 5, Effects, -17.0, 2, 0.12, 0.2, 0.08;
@@ -116,10 +116,10 @@ sfx_table! {
     GovernmentChosen = "government_chosen", 1, Interface, -8.0, 1, 1.0, 0.9, 0.0;
     DistantGong = "distant_gong", 1, Interface, -14.0, 1, 2.0, 0.6, 0.0;
     // ---- alerts and stingers
-    UnderAttack = "under_attack", 2, Interface, -7.0, 1, 4.0, 1.0, 0.0;
-    CitySiege = "city_siege", 1, Interface, -8.0, 1, 6.0, 1.0, 0.0;
+    UnderAttack = "under_attack", 2, Interface, -4.0, 1, 4.0, 1.0, 0.0;
+    CitySiege = "city_siege", 1, Interface, -1.0, 1, 6.0, 1.0, 0.0;
     CityCaptured = "city_captured", 1, Interface, -8.0, 1, 1.0, 0.95, 0.0;
-    CityLost = "city_lost", 1, Interface, -8.0, 1, 1.0, 1.0, 0.0;
+    CityLost = "city_lost", 1, Interface, -2.0, 1, 1.0, 1.0, 0.0;
     Victory = "victory", 1, Interface, -5.0, 1, 5.0, 1.0, 0.0;
     Defeat = "defeat", 1, Interface, -6.0, 1, 5.0, 1.0, 0.0;
     // ---- unit acknowledgments (non-verbal)
@@ -133,20 +133,20 @@ sfx_table! {
     AckSpy = "ack_spy", 2, Interface, -19.0, 1, 0.08, 0.7, 0.03;
     AckBuilding = "ack_building", 2, Interface, -18.0, 1, 0.08, 0.7, 0.02;
     // ---- interface
-    Click = "click", 3, Interface, -20.0, 3, 0.02, 0.9, 0.02;
+    Click = "click", 3, Interface, -17.0, 3, 0.02, 0.9, 0.02;
     Hover = "hover", 2, Interface, -33.0, 2, 0.03, 0.5, 0.02;
-    Toggle = "toggle", 2, Interface, -22.0, 2, 0.03, 0.9, 0.0;
+    Toggle = "toggle", 2, Interface, -19.0, 2, 0.03, 0.9, 0.0;
     SliderTick = "slider_tick", 1, Interface, -30.0, 2, 0.04, 0.5, 0.03;
     MenuOpen = "menu_open", 1, Interface, -22.0, 1, 0.1, 0.9, 0.0;
-    MenuClose = "menu_close", 1, Interface, -24.0, 1, 0.1, 0.9, 0.0;
+    MenuClose = "menu_close", 1, Interface, -21.0, 1, 0.1, 0.9, 0.0;
     Confirm = "confirm", 1, Interface, -18.0, 1, 0.1, 0.9, 0.0;
-    Denied = "denied", 2, Interface, -17.0, 1, 0.25, 0.9, 0.0;
-    PlaceBlocked = "place_blocked", 1, Interface, -20.0, 1, 0.15, 0.9, 0.0;
+    Denied = "denied", 2, Interface, -15.0, 1, 0.25, 0.9, 0.0;
+    PlaceBlocked = "place_blocked", 1, Interface, -17.0, 1, 0.15, 0.9, 0.0;
     PlaceValid = "place_valid", 1, Interface, -32.0, 1, 0.08, 0.5, 0.0;
     NoteGood = "note_good", 1, Interface, -16.0, 1, 0.6, 0.85, 0.0;
     NoteInfo = "note_info", 1, Interface, -20.0, 1, 0.6, 0.8, 0.0;
     NoteWarn = "note_warn", 1, Interface, -17.0, 1, 0.6, 0.85, 0.0;
-    NoteAlert = "note_alert", 1, Interface, -14.0, 1, 1.0, 0.95, 0.0;
+    NoteAlert = "note_alert", 1, Interface, -8.0, 1, 1.0, 0.95, 0.0;
     // ---- ambience (loops are played by the mixer's loop slots)
     AmbWind = "amb_wind", 1, Ambience, -14.0, 1, 0.0, 0.1, 0.0;
     AmbInsects = "amb_insects", 1, Ambience, -22.0, 1, 0.0, 0.1, 0.0;

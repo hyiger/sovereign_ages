@@ -38,7 +38,10 @@ impl Bus {
     }
 }
 
-pub const MAX_VOICES: usize = 64;
+/// One-shot voices. 96 keeps the tails of a 200-unit battle ringing (64 were
+/// saturated and stole ~650 sounds in the offline battle) for ~1.5 µs per voice
+/// per 512-frame callback.
+pub const MAX_VOICES: usize = 96;
 /// Frames processed per internal block.
 pub const BLOCK: usize = 256;
 /// Output ceiling of the limiter (-0.5 dBFS).
@@ -47,6 +50,8 @@ pub const CEILING: f32 = 0.944;
 pub const RELEASE: u32 = 96;
 /// Look-ahead of the limiter (frames).
 const LOOKAHEAD: usize = 64;
+/// Most commands applied per callback (bounds the callback's work; the rest wait).
+const MAX_CMDS_PER_RENDER: usize = 1024;
 
 /// One sound to start.
 #[derive(Clone, Copy, Debug)]
@@ -62,7 +67,7 @@ pub struct Play {
     pub priority: f32,
     /// Distance low-pass cutoff in Hz; 18 kHz or more bypasses it.
     pub lowpass: f32,
-    /// Start delay in output frames.
+    /// Start delay in frames at the bank rate (the mixer converts it to output frames).
     pub delay: u32,
 }
 
@@ -92,6 +97,19 @@ pub enum Garbage {
     Bank(#[allow(dead_code)] Arc<Bank>),
     Music(#[allow(dead_code)] Box<MusicPlayer>),
 }
+
+/// Per-effect voice counters (diagnostics for the offline render).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct KindStats {
+    /// Got a voice (a free one, or one taken from a quieter sound).
+    pub started: u32,
+    /// Lost its voice to a more important sound.
+    pub stolen: u32,
+    /// Refused: the pool was full of more important sounds.
+    pub dropped: u32,
+}
+
+pub const N_SFX: usize = Sfx::ALL.len();
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Stats {
@@ -171,7 +189,7 @@ impl Voice {
             g: pan_matrix(p.pan, p.gain.max(0.0), stereo),
             lp_a: if p.lowpass >= 18_000.0 { 1.0 } else { 1.0 - (-TAU * p.lowpass.max(50.0) / out_rate).exp() },
             lp: [0.0; 2],
-            delay: p.delay,
+            delay: (p.delay as f64 * out_rate as f64 / bank.rate.max(1) as f64) as u32,
             priority: p.priority,
             gain: p.gain,
             release: 0,
@@ -461,6 +479,7 @@ pub struct Mixer {
     comp: Compressor,
     limiter: Limiter,
     pub stats: Stats,
+    pub kinds: [KindStats; N_SFX],
 }
 
 impl Mixer {
@@ -485,6 +504,7 @@ impl Mixer {
             comp: Compressor::new(rate),
             limiter: Limiter::new(rate, CEILING),
             stats: Stats { limiter_min: 1.0, ..Default::default() },
+            kinds: [KindStats::default(); N_SFX],
         })
     }
 
@@ -498,6 +518,18 @@ impl Mixer {
             self.limiter = Limiter::new(rate, CEILING);
             for v in self.voices.iter_mut() {
                 v.active = false;
+            }
+        }
+    }
+
+    /// Apply the commands queued while no stream was running (only call when no
+    /// stream exists): settings, music and bank changes take effect, sounds that
+    /// were requested meanwhile are stale and are dropped.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn drain_stale(&mut self) {
+        while let Some(c) = self.cmds.as_mut().and_then(|q| q.pop()) {
+            if !matches!(c, Cmd::Play(_)) {
+                self.command(c);
             }
         }
     }
@@ -577,11 +609,13 @@ impl Mixer {
         };
         if bank.get(p.sfx, p.var as usize).is_none() || !(p.gain > 1e-5) {
             self.stats.dropped += 1;
+            self.kinds[p.sfx.index()].dropped += 1;
             return;
         }
         let rate = self.rate;
         if let Some(v) = self.voices.iter_mut().find(|v| !v.active) {
             v.start(&p, bank, rate);
+            self.kinds[p.sfx.index()].started += 1;
         } else {
             let mut best: Option<usize> = None;
             let mut best_score = f32::MAX;
@@ -598,14 +632,24 @@ impl Mixer {
             let new_score = if p.bus == Bus::Interface { f32::MAX } else { p.priority.max(0.01) * p.gain };
             match best {
                 Some(i) if best_score < new_score => {
-                    let v = &mut self.voices[i];
-                    v.release = RELEASE;
-                    v.release_len = RELEASE;
-                    v.releasing = true;
-                    v.next = Some(p);
                     self.stats.stolen += 1;
+                    self.kinds[self.voices[i].sfx.index()].stolen += 1;
+                    self.kinds[p.sfx.index()].started += 1;
+                    let v = &mut self.voices[i];
+                    if v.delay > 0 && v.pos == 0.0 {
+                        // the victim has not started yet (staggered start): nothing to fade
+                        v.start(&p, bank, rate);
+                    } else {
+                        v.release = RELEASE;
+                        v.release_len = RELEASE;
+                        v.releasing = true;
+                        v.next = Some(p);
+                    }
                 }
-                _ => self.stats.dropped += 1,
+                _ => {
+                    self.stats.dropped += 1;
+                    self.kinds[p.sfx.index()].dropped += 1;
+                }
             }
         }
         let active = self.active_voices();
@@ -614,7 +658,8 @@ impl Mixer {
 
     /// Fill an interleaved device buffer with `channels` channels.
     pub fn render(&mut self, out: &mut [f32], channels: usize) {
-        while let Some(c) = self.cmds.as_mut().and_then(|q| q.pop()) {
+        for _ in 0..MAX_CMDS_PER_RENDER {
+            let Some(c) = self.cmds.as_mut().and_then(|q| q.pop()) else { break };
             self.command(c);
         }
         let channels = channels.max(1);
@@ -897,6 +942,85 @@ mod tests {
         // the effect faded out (interface sounds are left to finish) and did not come back
         assert!(!m.voices.iter().any(|v| v.active && v.sfx == Sfx::CannonBoom));
         assert!(max_step < 0.05, "fade step {max_step}");
+    }
+
+    /// A bank whose every effect is a 1 kHz sine (0.5 s) at `rate`.
+    fn sine_bank(rate: u32) -> Arc<Bank> {
+        let n = rate as usize / 2;
+        let sets = Sfx::ALL
+            .iter()
+            .map(|s| {
+                let ch = if s.is_loop() { 2 } else { 1 };
+                let data = (0..n * ch).map(|i| 0.5 * (TAU * 1000.0 * (i / ch) as f32 / rate as f32).sin()).collect();
+                vec![Sound { data, channels: ch as u8 }]
+            })
+            .collect();
+        Arc::new(Bank { rate, sets })
+    }
+
+    /// Device rates 44.1/48/96 kHz (the bank is capped at 48 kHz and resampled),
+    /// mono/stereo/5.1 layouts and buffer sizes 64..4096: no panic, nothing
+    /// non-finite or above the ceiling, the right pitch, and start delays that
+    /// mean the same time at every rate.
+    #[test]
+    fn any_device_rate_layout_and_buffer_size() {
+        for rate in [44_100u32, 48_000, 96_000] {
+            let bank_rate = rate.min(48_000);
+            let bank = sine_bank(bank_rate);
+            for channels in [1usize, 2, 6] {
+                for frames in [64usize, 100, 512, 4096] {
+                    let mut m = Mixer::new(rate, None, None);
+                    m.command(Cmd::Bank(bank.clone()));
+                    m.command(Cmd::Master(1.0));
+                    m.master.cur = 1.0;
+                    // starts 0.1 s in (the delay is given in bank frames)
+                    m.command(Cmd::Play(Play { delay: bank_rate / 10, ..Play::new(Sfx::Hammer, 0) }));
+                    let total = rate as usize * 4 / 10;
+                    let mut out = vec![0.0f32; frames * channels];
+                    let mut left = Vec::with_capacity(total + frames);
+                    while left.len() < total {
+                        m.render(&mut out, channels);
+                        assert!(out.iter().all(|x| x.is_finite() && x.abs() <= CEILING), "{rate} Hz {channels} ch {frames}");
+                        left.extend(out.chunks(channels).map(|f| f[0]));
+                    }
+                    // the limiter's look-ahead delays everything by LOOKAHEAD frames
+                    let start = left.iter().position(|x| x.abs() > 1e-4).expect("the sound played");
+                    let want = rate as usize / 10 + LOOKAHEAD;
+                    assert!(start.abs_diff(want) <= rate as usize / 1000, "{rate} Hz: starts at frame {start}, want {want}");
+                    // pitch: count rising zero crossings over 0.2 s of steady tone
+                    let seg = &left[want + rate as usize / 20..want + rate as usize / 4];
+                    let ups = seg.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+                    let hz = ups as f32 / (seg.len() as f32 / rate as f32);
+                    assert!((hz - 1000.0).abs() < 10.0, "{rate} Hz {channels} ch {frames}: {hz} Hz");
+                }
+            }
+            // with the music running too, at this rate
+            let mut m = Mixer::new(rate, None, None);
+            m.command(Cmd::Bank(bank.clone()));
+            m.command(Cmd::Master(1.0));
+            let mut music = Box::new(MusicPlayer::new(rate, 5));
+            music.set_scene(MusicScene::Game);
+            music.set_intensity(1.0);
+            m.command(Cmd::Music(music));
+            let mut out = vec![0.0f32; 333 * 2];
+            for _ in 0..(rate as usize * 3 / 333) {
+                m.command(Cmd::Play(Play::new(Sfx::CannonBoom, 0)));
+                m.render(&mut out, 2);
+                assert!(out.iter().all(|x| x.is_finite() && x.abs() <= CEILING));
+            }
+        }
+    }
+
+    #[test]
+    fn stealing_a_voice_that_has_not_started_replaces_it_at_once() {
+        let mut m = mixer(0.1);
+        for _ in 0..MAX_VOICES {
+            m.command(Cmd::Play(Play { gain: 0.1, priority: 0.2, delay: 4800, ..Play::new(Sfx::Hammer, 0) }));
+        }
+        m.command(Cmd::Play(Play { gain: 1.0, priority: 1.0, ..Play::new(Sfx::CannonBoom, 0) }));
+        assert!(m.voices.iter().any(|v| v.active && v.sfx == Sfx::CannonBoom && !v.releasing), "took the silent voice right away");
+        assert_eq!(m.kinds[Sfx::Hammer.index()].stolen, 1);
+        assert_eq!(m.kinds[Sfx::CannonBoom.index()].started, 1);
     }
 
     #[test]

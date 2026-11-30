@@ -19,7 +19,7 @@
 use super::dsp::Rng;
 use super::mixer::{Cmd, Play};
 use super::sfx::{Bank, Sfx};
-use crate::camera::Camera;
+use crate::camera::{sees_all, Camera};
 use glam::{Mat4, Vec2, Vec4};
 use sovereign_sim::prelude::*;
 use sovereign_sim::systems::fog;
@@ -330,12 +330,18 @@ pub struct Director {
     build_progress: HashMap<EntityId, f32>,
     /// A specific stinger played this frame (suppresses the generic notification tone).
     pub stinger: bool,
-    /// Duck the music until this time (fanfares and stingers).
+    /// Duck the music until this time (fanfares and stingers)…
     pub music_duck_until: f64,
+    /// …to this gain (brass fanfares in their own key duck deeper).
+    pub music_duck: f32,
+    /// Dip the effects bus until this time so an alert cuts through a battle.
+    pub fx_duck_until: f64,
     /// Sounds requested / admitted / limited (diagnostics).
     pub requested: u64,
     pub admitted: u64,
     pub limited: u64,
+    /// The same per effect kind: (requested, held back by its voice budget).
+    pub per_kind: Vec<(u32, u32)>,
 }
 
 impl Director {
@@ -368,9 +374,12 @@ impl Director {
             build_progress: HashMap::new(),
             stinger: false,
             music_duck_until: -1.0,
+            music_duck: 1.0,
+            fx_duck_until: -1.0,
             requested: 0,
             admitted: 0,
             limited: 0,
+            per_kind: vec![(0, 0); Sfx::ALL.len()],
         }
     }
 
@@ -436,12 +445,14 @@ impl Director {
         if self.bank.is_none() {
             return false;
         }
+        self.per_kind[s.index()].0 += 1;
         let inf = s.info();
         let var = self.pick_var(s);
         let jit = inf.jitter;
         let rate = rate * (1.0 + self.rng.s() * jit);
         let Some(delay) = self.admit(s, var, rate, now) else {
             self.limited += 1;
+            self.per_kind[s.index()].1 += 1;
             return false;
         };
         let gain = gain * super::dsp::db(inf.level_db) * (1.0 + self.rng.s() * jit * 0.5);
@@ -463,9 +474,30 @@ impl Director {
 
     fn stinger(&mut self, s: Sfx, now: f64, duck: f64, sink: &mut dyn Sink) {
         if self.play_2d(s, 1.0, 0.0, now, sink) && duck > 0.0 {
-            self.music_duck_until = self.music_duck_until.max(now + duck);
+            // a held brass chord over a score in another key clashes: duck those deeper
+            let fanfare = matches!(s, Sfx::WonderComplete | Sfx::GovernmentChosen) || (Sfx::EraFanfare0..=Sfx::EraFanfare7).contains(&s);
+            self.duck_music(if fanfare { 0.2 } else { 0.45 }, now, duck);
         }
         self.stinger = true;
+    }
+
+    /// Lower the music bus to `gain` for `secs` (overlapping ducks keep the deepest).
+    pub fn duck_music(&mut self, gain: f32, now: f64, secs: f64) {
+        if now >= self.music_duck_until {
+            self.music_duck = gain;
+        } else {
+            self.music_duck = self.music_duck.min(gain);
+        }
+        self.music_duck_until = self.music_duck_until.max(now + secs);
+    }
+
+    /// The music bus gain factor right now (1 when no duck is active).
+    pub fn music_duck_gain(&self, now: f64) -> f32 {
+        if now < self.music_duck_until {
+            self.music_duck
+        } else {
+            1.0
+        }
     }
 
     fn remember(&mut self, defs: &Defs, e: &Entity) {
@@ -483,12 +515,13 @@ impl Director {
         self.victims.insert(e.id, Victim { class, domain, era, building: e.is_building(), stone });
     }
 
+    /// Same rule as the renderer: reveal-map matches and spectator slots see everything.
     fn visible(v: &View, e: &Entity) -> bool {
-        fog::is_entity_visible(v.defs, v.world, v.viewer, e)
+        sees_all(v.world, v.viewer) || fog::is_entity_visible(v.defs, v.world, v.viewer, e)
     }
 
     fn pos_visible(v: &View, pos: Vec2) -> bool {
-        v.world.fog.visible_pos(v.viewer, pos)
+        sees_all(v.world, v.viewer) || v.world.fog.visible_pos(v.viewer, pos)
     }
 
     fn cand(&mut self, sp: &Spatial, w: &World, s: Sfx, pos: Vec2, gain: f32, din: Din, weight: f32) {
@@ -646,6 +679,7 @@ impl Director {
                     self.stinger(Sfx::CityCaptured, now, 2.5, sink);
                 } else if *from == viewer {
                     self.stinger(Sfx::CityLost, now, 3.0, sink);
+                    self.fx_duck_until = now + 1.5;
                 }
             }
             GameEvent::UnderAttack { player, pos } if *player == viewer => {
@@ -666,6 +700,7 @@ impl Director {
                 }
                 self.stinger(s, now, 0.0, sink);
                 self.forced_var = None;
+                self.fx_duck_until = now + 1.5;
             }
             GameEvent::PlayerEliminated { player } if *player != viewer => self.stinger(Sfx::DistantGong, now, 0.0, sink),
             GameEvent::CommandRejected { player, .. } if *player == viewer => {
@@ -1062,6 +1097,51 @@ mod tests {
         d2.world_frame(&view3, &[GameEvent::UnderAttack { player: 0, pos: far + Vec2::new(40.0, 0.0) }], 0.016, 20.0, &mut out3);
         let alarm = plays(&out3).into_iter().find(|p| p.sfx == Sfx::UnderAttack).expect("modern alarm");
         assert_eq!(alarm.var, 0, "modern alarm in the Machine era");
+    }
+
+    #[test]
+    fn fanfares_duck_the_music_deeper_and_alerts_dip_the_battle() {
+        let defs = defs();
+        let mut w = World::new_flat(&defs, 64, 64, 2);
+        w.fog = sovereign_sim::systems::fog::Fog::new(64, 64, 2, true);
+        let cam = Camera::default();
+        let screen = Vec2::new(1600.0, 900.0);
+        let mut d = Director::new(4);
+        d.set_bank(flat_bank());
+        let mut out = Vec::new();
+        let tech = TechId(0);
+        let view = View { defs: &defs, world: &w, viewer: 0, camera: &cam, screen };
+        assert_eq!(d.music_duck_gain(1.0), 1.0);
+        d.world_frame(&view, &[GameEvent::ResearchComplete { player: 0, tech }], 0.016, 1.0, &mut out);
+        assert!((d.music_duck_gain(1.5) - 0.45).abs() < 1e-6, "a bell ducks a little");
+        d.world_frame(&view, &[GameEvent::EraAdvanced { player: 0, era: 2 }], 0.016, 2.0, &mut out);
+        assert!((d.music_duck_gain(2.5) - 0.2).abs() < 1e-6, "a fanfare in its own key ducks deeply");
+        assert_eq!(d.music_duck_gain(9.0), 1.0, "and lets go");
+        // another player's research is not ours to celebrate
+        d.world_frame(&view, &[GameEvent::ResearchComplete { player: 1, tech }], 0.016, 20.0, &mut out);
+        assert_eq!(d.music_duck_gain(20.5), 1.0);
+        assert!(d.fx_duck_until < 0.0);
+        d.world_frame(&view, &[GameEvent::UnderAttack { player: 0, pos: Vec2::new(30.0, 30.0) }], 0.016, 30.0, &mut out);
+        assert!(d.fx_duck_until > 30.0, "an alert dips the effects");
+    }
+
+    #[test]
+    fn spectator_slots_hear_what_they_see() {
+        // a viewer that is not a player slot sees everything (same rule as the renderer)
+        let defs = defs();
+        let mut w = World::new_flat(&defs, 128, 128, 2);
+        w.fog = sovereign_sim::systems::fog::Fog::new(128, 128, 2, false);
+        let mut cam = Camera::default();
+        cam.target = Vec2::new(64.0, 64.0);
+        let screen = Vec2::new(1600.0, 900.0);
+        let a = w.spawn_unit(&defs, 0, unit_id(&defs, "musketeer"), cam.target);
+        let b = w.spawn_unit(&defs, 1, unit_id(&defs, "musketeer"), cam.target + Vec2::new(2.0, 0.0));
+        let shot = [GameEvent::Attack { attacker: a, target: b, from: cam.target, to: cam.target, fx: AttackFx::Bullet }];
+        let mut d = Director::new(5);
+        d.set_bank(flat_bank());
+        let mut out = Vec::new();
+        d.world_frame(&View { defs: &defs, world: &w, viewer: 7, camera: &cam, screen }, &shot, 0.016, 1.0, &mut out);
+        assert!(plays(&out).iter().any(|p| p.sfx == Sfx::MusketShot), "spectator hears the shot");
     }
 
     #[test]

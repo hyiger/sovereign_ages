@@ -35,6 +35,9 @@ pub struct Settings {
     pub ambience_volume: f32,
     /// Silence the game while its window is in the background.
     pub mute_in_background: bool,
+    /// Seed of the generated score (its main theme and keys); 0 = choose one at
+    /// the next launch. Kept, so the game keeps "its" theme from launch to launch.
+    pub music_seed: u64,
 }
 
 impl Default for Settings {
@@ -54,6 +57,7 @@ impl Default for Settings {
             interface_volume: 0.7,
             ambience_volume: 0.6,
             mute_in_background: true,
+            music_seed: 0,
         }
     }
 }
@@ -220,7 +224,10 @@ pub fn window(ctx: &egui::Context, s: &mut Settings) -> bool {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.button("Restore defaults").clicked() {
+                    // the score's theme is not a preference: keep it
+                    let seed = s.music_seed;
                     *s = Settings::default();
+                    s.music_seed = seed;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(RichText::new("  Done  ").strong()).clicked() {
