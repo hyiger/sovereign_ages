@@ -24,7 +24,8 @@
 //! A search for home only (and every search when nothing is left to explore) stops at
 //! the first tile next to one of the owner's cities: that is the nearest by path.
 //! * `roll(seed, unit, picks) -> f32` — the deterministic random number in [0, 1) of
-//!   a unit's `picks`-th choice (match seed, unit id, counter; no shared RNG state).
+//!   a unit's `picks`-th choice (match seed, unit id, counter; no shared RNG state);
+//!   `roll(seed ^ HAND_SALT, unit, 0)` also draws the unit's hand (see below).
 //! * `threats(defs, world, player) -> Vec<Threat>` — dangers the player knows of:
 //!   armed enemy buildings and cities seen or remembered (`Fog::threats`; `fixed`),
 //!   and enemy military units in sight, each with its reach (attack range +
@@ -35,6 +36,21 @@
 //!   of remembered threats (cheap, to notice new ones) and whether the rest of the
 //!   unit's path crosses the zone of a remembered enemy threat.
 //!
+//! How it sweeps. An explorer covers the map the way a wall follower or a lawnmower
+//! does: it walks along the edge of the land explored before (or the map's edge), a
+//! sight radius away from it, keeping it on one side, its "hand" (left or right, drawn
+//! for each unit with `roll`), so its sight disc just touches the last lane and no
+//! strip is left between lanes. On open land that peels the unexplored area from its
+//! rim inward in tight loops; at a coast, the map's edge or a dead end it turns along
+//! the new edge. Small unexplored pockets it passes (behind a lake, in a corner, a gap
+//! between two lanes) are finished at once instead of being fetched later by a long
+//! walk back. Measured with `examples/explore_coverage.rs` on the 8 land map kinds
+//! against the order before (1 scout, Medium, tuning seeds, 3 random streams): the share
+//! of the walk over land explored more than 8 s before fell from 40 % to 24 %, tiles
+//! walked per 100 discovered from 8.7 to 7.1 (the greedy nearest-frontier script: 33 %,
+//! 8.1), and it finishes 2.4 minutes sooner, with the 75 % mark 0.1 minute later and the
+//! 90 % mark 0.5 minute sooner; two and three scouts gain about as much.
+//!
 //! The search is a Dijkstra (Dial's bucket queue; step cost 5 straight / 7 diagonal
 //! times the mean terrain cost of the two tiles, as `pathfind`; no corner cutting;
 //! tiles inside a known danger zone cost `DANGER_COST`× more) over the tiles the unit
@@ -44,8 +60,8 @@
 //! nearest land). It runs through explored land and on into the unexplored, and stops
 //! `EXTRA_SIGHTS` sight radii (at least `MIN_EXTRA` tiles) of path beyond the first
 //! candidate it meets, or after `MAX_CANDIDATES` candidates. Candidates are the
-//! unexplored tiles reached on a `LATTICE`-tile lattice (plus the first one met, so
-//! small pockets are not missed), except tiles
+//! nearest unexplored tile reached in each `LATTICE`×`LATTICE` cell (so a pocket of a
+//! few tiles is never missed), except tiles
 //! * claimed by another explorer of the same player: within `CLAIM_SIGHTS` of its
 //!   sight radius from the target it is heading to, when it is nearer to the tile
 //!   (straight line) than this unit — the rest is left to it;
@@ -60,6 +76,25 @@
 //! tiles left to other explorers count as done).
 //!
 //! Each candidate is scored (all factors multiply):
+//! * pocket: a candidate in a pocket (its 4-connected area of unexplored tiles of the
+//!   unit's domain has at most `POCKET_AREA` sight radii squared of tiles: a corner, a
+//!   cove, a gap between lanes; the area is searched from the candidate, and areas
+//!   met before in the same pick are not searched again) keeps its score; every other
+//!   candidate × `OPEN_FACTOR`, so a pocket in reach is finished before the unit moves
+//!   on;
+//! * wall following (not for pockets, which are finished wherever the explored land
+//!   lies): `x` the distance from the candidate, across the way to it on the unit's
+//!   hand side, to the first explored tile or the map's edge, in sight radii (unexplored
+//!   water counts as open: the coast is a wall once seen). Nearer than `WALL_NEAR`:
+//!   × `1 − OVERLAP_WEIGHT × (WALL_NEAR − x) / WALL_NEAR` (the lanes' sight discs would
+//!   overlap); farther than `WALL_FAR`: × `1 − WALL_WEIGHT × min(1, (x − WALL_FAR) /
+//!   WALL_SPAN)` (the lane would drift from the last one and leave a strip); in
+//!   between × 1. Measured: the hand rule alone brought the 90 % mark a minute sooner
+//!   but left the pockets (the revisits fell 4 points); the pockets alone cut the
+//!   revisits by 13 points but slowed the sweep (the 75 % mark half a minute later);
+//!   together they do both. A weaker overlap penalty left more strips, a stronger one
+//!   more pockets; counting unexplored impassable tiles (water) as wall hugged the
+//!   coasts and did worse;
 //! * information gain, mildly: `1 − GAIN_WEIGHT + GAIN_WEIGHT × g`, `g` the share of
 //!   the tiles (within the map) of a disc of the unit's sight radius around it that are
 //!   still unexplored (strips along the map edge count as much as open country). A
@@ -70,17 +105,28 @@
 //!   the path over explored tiles beyond the unit's own sight radius (walking over
 //!   discovered land again is the main waste, so it weighs most);
 //! * heading: kept going roughly the way it was going (no zig-zag back across
-//!   known land): `0.2 + 0.8 × ((1 + cos)/2)^1.5` of the turn;
+//!   known land): `HEADING_MIN + (1 − HEADING_MIN) × ((1 + cos)/2)^1.5` of the turn;
 //! * other explorers of the same player: × (1 − 0.9 e^{−(r/2s)²}) per target they
 //!   are heading to, `r` its distance (scouts fan out instead of following);
 //! * danger: × `DANGER_FACTOR` inside the zone of an enemy army in sight;
 //! * territory: where the path leaves explored land in an enemy's territory,
 //!   × 0.5 for units that suffer attrition there, × 0.8 for others.
 //!
-//! The best candidates at least one sight radius apart (up to `TOP`, scoring at
-//! least `KEEP_FRACTION` of the best) are kept and one is drawn with weights
-//! score^`DRAW_POWER` using `roll`, so explorers wander instead of sweeping in a
-//! fixed pattern while still making good choices.
+//! The cheap factors are computed for every candidate; the pocket, wall and gain
+//! factors (each at most 1) only in decreasing order of the others while a candidate
+//! can still reach `KEEP_FRACTION` of the best, which gives the same choice as scoring
+//! every candidate. The best candidates at least one sight radius apart (up to `TOP`,
+//! scoring at least `KEEP_FRACTION` of the best) are kept and one is drawn with weights
+//! score^`DRAW_POWER` using `roll` (match seed, unit id, pick counter): the draw is
+//! among near-equal options only, and the hand is drawn per unit, so two scouts or two
+//! games take different routes while each sweeps without gaps.
+//!
+//! The target: a pocket tile is the target itself; any other is moved up to
+//! `LOOK_AHEAD` tiles further along the line from the unit through it, to the farthest
+//! tile there the search reached outside every danger zone that is unexplored and
+//! neither left to another explorer nor failed before (the unit picks again once the
+//! target is seen; aiming a few tiles beyond the nearest unexplored tile keeps the
+//! picks as rare as before at the same coverage).
 //!
 //! The route is the search's own path to the chosen tile (it goes around known
 //! danger zones), string-pulled into waypoints along clear, passable corridors that
@@ -118,18 +164,44 @@ pub const TICK_NODES: usize = 20_000;
 /// A search that is not the tick's first settles at least this many tiles (a usual
 /// pick needs a few thousand).
 pub const MIN_SEARCH: usize = 6_000;
-/// The search stops this many sight radii of path beyond the first candidate.
-pub const EXTRA_SIGHTS: f32 = 2.0;
+/// The search stops this many sight radii of path beyond the first candidate (going
+/// on to twice as far chose no better: the next lane starts next to the unit).
+pub const EXTRA_SIGHTS: f32 = 1.0;
 /// ... and never less than this many tiles beyond it.
-pub const MIN_EXTRA: f32 = 24.0;
-/// Candidates are unexplored tiles on this lattice (tiles).
+pub const MIN_EXTRA: f32 = 12.0;
+/// Candidates are the nearest unexplored tile of each cell of this size (tiles), so
+/// a pocket of a few tiles is never missed.
 pub const LATTICE: i32 = 3;
 /// The search stops after this many candidates.
 pub const MAX_CANDIDATES: usize = 900;
 /// Kept candidates for the weighted draw.
 pub const TOP: usize = 4;
-/// Kept candidates score at least this fraction of the best.
-pub const KEEP_FRACTION: f32 = 0.5;
+/// Kept candidates score at least this fraction of the best: the draw is among
+/// near-equal options only (drawing among all within half of the best walked 32 %
+/// of the way over known land instead of 24 %: it left strips behind).
+pub const KEEP_FRACTION: f32 = 0.85;
+/// Heading factor of a candidate straight behind the unit (one straight ahead: 1).
+pub const HEADING_MIN: f32 = 0.4;
+/// Wall following (see the module docs), in sight radii from the candidate along the
+/// unit's hand side: explored land (or the map's edge) nearer than `WALL_NEAR` costs up
+/// to `OVERLAP_WEIGHT` of the score (the sight discs of the lanes would overlap), and
+/// none within `WALL_FAR` costs up to `WALL_WEIGHT`, all of it beyond
+/// `WALL_FAR + WALL_SPAN` (the lane would drift away from the land explored before
+/// and leave a strip behind).
+pub const WALL_NEAR: f32 = 0.6;
+pub const WALL_FAR: f32 = 1.0;
+pub const WALL_SPAN: f32 = 0.7;
+pub const WALL_WEIGHT: f32 = 0.6;
+pub const OVERLAP_WEIGHT: f32 = 0.3;
+/// A pocket is a connected unexplored area of the unit's domain of at most this many
+/// sight radii squared (tiles): finished before the unit moves on.
+pub const POCKET_AREA: f32 = 1.0;
+/// Score factor of a candidate outside every pocket.
+pub const OPEN_FACTOR: f32 = 0.5;
+/// A target that is not in a pocket is moved up to this many tiles further along the
+/// way from the unit (an unexplored tile the search reached): the unit then picks again
+/// every few tiles instead of every tile, at the same coverage.
+pub const LOOK_AHEAD: f32 = 4.0;
 /// The draw among kept candidates is weighted by score^DRAW_POWER.
 pub const DRAW_POWER: i32 = 3;
 /// Path distance halves a candidate's score at this many sight radii.
@@ -288,6 +360,9 @@ fn mix(mut z: u64) -> u64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
 }
+
+/// Mixed into the match seed for a unit's hand (`roll(seed ^ HAND_SALT, unit, 0)`).
+pub const HAND_SALT: u64 = 0x4841_4E44;
 
 /// The random number in [0, 1) of a unit's `picks`-th explore choice.
 pub fn roll(seed: u64, unit: EntityId, picks: u16) -> f32 {
@@ -548,6 +623,95 @@ impl Scratch {
 
 thread_local! {
     static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
+    static MARKS: RefCell<Marks> = RefCell::new(Marks::default());
+}
+
+/// Per-search marks beside `Scratch` (generation-stamped, so no clearing): the cells
+/// that have a candidate, and the unexplored components met (`Marks::pocket`).
+#[derive(Default)]
+struct Marks {
+    gen: u32,
+    /// Per `LATTICE` cell: `gen` once it has a candidate.
+    cells: Vec<u32>,
+    /// Per tile: `gen` once a component search reached it, and that component.
+    stamp: Vec<u32>,
+    label: Vec<u32>,
+    /// Per component: whether it is a pocket (it ended within the size cap).
+    small: Vec<bool>,
+    queue: Vec<u32>,
+}
+
+impl Marks {
+    fn begin(&mut self, w: i32, h: i32) {
+        let n = (w * h) as usize;
+        let cells = (((w + LATTICE - 1) / LATTICE) * ((h + LATTICE - 1) / LATTICE)) as usize;
+        if self.stamp.len() != n || self.cells.len() != cells {
+            self.stamp = vec![0; n];
+            self.label = vec![0; n];
+            self.cells = vec![0; cells];
+            self.gen = 0;
+        }
+        self.gen = self.gen.wrapping_add(1);
+        if self.gen == 0 {
+            self.stamp.fill(0);
+            self.cells.fill(0);
+            self.gen = 1;
+        }
+        self.small.clear();
+    }
+    /// Is (x, y) the first tile of its `LATTICE` cell asked about in this search?
+    fn first_in_cell(&mut self, w: i32, x: i32, y: i32) -> bool {
+        let c = ((y / LATTICE) * ((w + LATTICE - 1) / LATTICE) + x / LATTICE) as usize;
+        let fresh = self.cells[c] != self.gen;
+        self.cells[c] = self.gen;
+        fresh
+    }
+    /// Is the 4-connected component of `open` tiles holding `start` (an open tile) a
+    /// pocket of at most `cap` tiles? Components met before in this search are reused;
+    /// `work` counts the tiles visited.
+    fn pocket(&mut self, w: i32, h: i32, start: usize, cap: usize, open: &impl Fn(i32, i32) -> bool, work: &mut usize) -> bool {
+        if self.stamp[start] == self.gen {
+            return self.small[self.label[start] as usize];
+        }
+        let id = self.small.len() as u32;
+        self.small.push(false);
+        self.queue.clear();
+        self.queue.push(start as u32);
+        self.stamp[start] = self.gen;
+        self.label[start] = id;
+        let (mut head, mut big) = (0, false);
+        while head < self.queue.len() {
+            if head >= cap {
+                big = true;
+                break;
+            }
+            let i = self.queue[head] as i32;
+            head += 1;
+            let (x, y) = (i % w, i / w);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= w || ny >= h || !open(nx, ny) {
+                    continue;
+                }
+                let ni = (ny * w + nx) as usize;
+                if self.stamp[ni] == self.gen {
+                    // a component searched before that touches this one did not end: it
+                    // was cut off at the cap, and this is the same big area
+                    big |= self.label[ni] != id;
+                    continue;
+                }
+                self.stamp[ni] = self.gen;
+                self.label[ni] = id;
+                self.queue.push(ni as u32);
+            }
+            if big {
+                break;
+            }
+        }
+        *work += head;
+        self.small[id as usize] = !big;
+        !big
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -705,7 +869,9 @@ fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, 
     let avoided = |p: Vec2| req.avoid.iter().any(|a| Map::center(*a).distance_squared(p) <= sight * sight);
     let see2 = (SEE_FRACTION * sight).powi(2);
 
-    SCRATCH.with(|cell| {
+    let mut marks = MARKS.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    marks.begin(w, h);
+    let out = SCRATCH.with(|cell| {
         let mut s = cell.borrow_mut();
         let s = &mut *s;
         let mut cands: Vec<Cand> = Vec::new();
@@ -747,8 +913,8 @@ fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, 
                 nearest = Some(c);
                 limit = nd.dist.saturating_add(extra);
             }
-            let (x, y) = (idx as i32 % w, idx as i32 / w);
-            if x % LATTICE == 0 && y % LATTICE == 0 {
+            // the nearest unexplored tile of each cell (the first settled there)
+            if marks.first_in_cell(w, idx as i32 % w, idx as i32 / w) {
                 cands.push(c);
                 if cands.len() >= MAX_CANDIDATES {
                     return Flow::Stop;
@@ -759,24 +925,52 @@ fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, 
         if capped {
             return (Pick::Deferred, settled);
         }
-        let Some(nearest) = nearest else {
+        if nearest.is_none() {
             // every tile the unit can reach is explored, left to others, guarded or failed
             let (home, route) = home_route(defs, world, e, s, start, zones);
             let work = settled + route.as_ref().map_or(0, |r| r.len() * 8);
             return (Pick::Done { home, route, complete: !guarded_left && !failed_left }, work);
-        };
-        if !cands.iter().any(|c| c.idx == nearest.idx) {
-            cands.push(nearest);
         }
         settled += cands.len() * others.len() / 16;
-        let target = choose(defs, world, e, s, &cands, &others, vis, sight, req.heading);
+        let (mut target, pocket, work) = choose(defs, world, e, s, &mut marks, &cands, &others, vis, sight, req.heading);
+        settled += work;
+        if !pocket {
+            target = look_ahead(s, w, h, e.pos, target, |i| {
+                let p = Map::center(IVec2::new(i as i32 % w, i as i32 / w));
+                unexplored(i) && !avoided(p) && !claimed(p)
+            });
+        }
         // a tile inside a building's zone is only approached to the last tile outside it
         let nd = &s.n[target as usize];
         let goal = if nd.zone & FIXED != 0 && nd.safe != NONE { nd.safe } else { target };
         let route = route_to(map, domain, s, zones, e.pos, start, goal);
         settled += route.len() * 8;
         (Pick::Target { tile: IVec2::new(target as i32 % w, target as i32 / w), route }, settled)
-    })
+    });
+    MARKS.with(|m| *m.borrow_mut() = marks);
+    out
+}
+
+/// The target moved up to `LOOK_AHEAD` tiles further along the line from the unit (at
+/// `from`) through it, to the farthest tile on that line the search reached by a path
+/// outside every danger zone that `fits` (an unexplored tile not left to others or
+/// failed before); `target` itself when there is none.
+fn look_ahead(s: &Scratch, w: i32, h: i32, from: Vec2, target: u32, fits: impl Fn(usize) -> bool) -> u32 {
+    let c = Map::center(IVec2::new(target as i32 % w, target as i32 / w));
+    let dir = (c - from).normalize_or_zero();
+    let mut k = LOOK_AHEAD.floor();
+    while k >= 1.0 {
+        let q = Map::tile_of(c + dir * k);
+        if q.x >= 0 && q.y >= 0 && q.x < w && q.y < h {
+            let i = (q.y * w + q.x) as usize;
+            let nd = &s.n[i];
+            if nd.closed(s.gen) && nd.zone == 0 && nd.flags & CROSSED == 0 && fits(i) {
+                return i as u32;
+            }
+        }
+        k -= 1.0;
+    }
+    target
 }
 
 enum Flow {
@@ -967,11 +1161,24 @@ fn route_to(map: &Map, domain: Domain, s: &Scratch, zones: &Zones, from: Vec2, s
     out
 }
 
-/// Score the candidates and draw one (see the module docs). Returns a tile index.
+/// Score the candidates and draw one (see the module docs). Returns the tile index,
+/// whether it lies in a pocket, and the scoring work (for the tick budget).
 #[allow(clippy::too_many_arguments)]
-fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], others: &[Other], vis: &[u8], sight: f32, heading: Option<Vec2>) -> u32 {
+fn choose(
+    defs: &Defs,
+    world: &World,
+    e: &Entity,
+    s: &Scratch,
+    marks: &mut Marks,
+    cands: &[Cand],
+    others: &[Other],
+    vis: &[u8],
+    sight: f32,
+    heading: Option<Vec2>,
+) -> (u32, bool, usize) {
     let map = &world.map;
     let (w, h) = (map.w as i32, map.h as i32);
+    let domain = domain_of(defs, e);
     // fog samples of a sight disc
     let r = sight.round() as i32;
     let mut offs: Vec<(i32, i32)> = Vec::new();
@@ -987,7 +1194,14 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], o
         y += GAIN_STEP;
     }
     let attrition = suffers_attrition(defs, e);
-    // every factor but the information gain (cheap), whose factor is at most 1
+    // the side the unit keeps explored land on: its own for the whole order
+    let hand = if roll(world.setup.seed ^ HAND_SALT, e.id, 0) < 0.5 { 1.0 } else { -1.0 };
+    let wall_reach = (WALL_FAR + WALL_SPAN) * sight;
+    let pocket_cap = (POCKET_AREA * sight * sight) as usize;
+    let open = |x: i32, y: i32| vis[(y * w + x) as usize] == fog::UNEXPLORED && cost_of(map, domain, x, y).is_some();
+    let mut work = 0usize;
+    // every factor but the information gain, the pocket and the wall (cheap), whose
+    // factors are at most 1
     let mut bound: Vec<(f32, u32)> = Vec::with_capacity(cands.len());
     for c in cands {
         let (cx, cy) = (c.idx as i32 % w, c.idx as i32 / w);
@@ -999,7 +1213,7 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], o
         if let Some(hd) = heading {
             let dir = (p - e.pos).normalize_or_zero();
             let k = ((1.0 + hd.dot(dir)) * 0.5).clamp(0.0, 1.0);
-            u *= 0.2 + 0.8 * k * k.sqrt();
+            u *= HEADING_MIN + (1.0 - HEADING_MIN) * k * k.sqrt();
         }
         for o in others {
             let q = p.distance(o.target) / (2.0 * sight);
@@ -1019,17 +1233,50 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], o
         }
         bound.push((u, c.idx));
     }
-    // exact scores (× the gain factor) in decreasing order of the bound, until no remaining
-    // candidate could reach `KEEP_FRACTION` of the best: the kept set is exactly the
-    // one scoring every candidate would give
+    // exact scores in decreasing order of the bound, until no remaining candidate could
+    // reach `KEEP_FRACTION` of the best: the kept set is exactly the one scoring every
+    // candidate would give
     bound.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    let mut scored: Vec<(f32, u32)> = Vec::new();
+    let mut scored: Vec<(f32, u32, bool)> = Vec::new();
     let mut top = 0.0f32;
     for &(ub, idx) in &bound {
         if ub < top * KEEP_FRACTION {
             break;
         }
         let (cx, cy) = (idx as i32 % w, idx as i32 / w);
+        let p = Map::center(IVec2::new(cx, cy));
+        // a pocket: finished now, wherever the explored land lies
+        let pocket = marks.pocket(w, h, idx as usize, pocket_cap, &open, &mut work);
+        let mut u = ub;
+        if !pocket {
+            u *= OPEN_FACTOR;
+            // wall following: explored land (or the map's edge) about a sight radius
+            // away on the unit's hand side of the way to the candidate
+            let dir = (p - e.pos).normalize_or_zero();
+            if dir != Vec2::ZERO {
+                let side = Vec2::new(-dir.y, dir.x) * hand;
+                let mut x = f32::INFINITY;
+                let mut k = 1.0;
+                while k <= wall_reach {
+                    let q = Map::tile_of(p + side * k);
+                    work += 1;
+                    if q.x < 0 || q.y < 0 || q.x >= w || q.y >= h || vis[(q.y * w + q.x) as usize] != fog::UNEXPLORED {
+                        x = k;
+                        break;
+                    }
+                    k += 1.0;
+                }
+                let x = x / sight;
+                if x < WALL_NEAR {
+                    u *= 1.0 - OVERLAP_WEIGHT * (WALL_NEAR - x) / WALL_NEAR;
+                } else if x > WALL_FAR {
+                    u *= 1.0 - WALL_WEIGHT * ((x - WALL_FAR) / WALL_SPAN).min(1.0);
+                }
+            }
+        }
+        if u < top * KEEP_FRACTION {
+            continue; // the gain factor (at most 1) cannot bring it back
+        }
         let (mut unknown, mut inside) = (0u32, 0u32);
         for &(dx, dy) in &offs {
             let (x, y) = (cx + dx, cy + dy);
@@ -1038,43 +1285,45 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], o
                 unknown += (vis[(y * w + x) as usize] == fog::UNEXPLORED) as u32;
             }
         }
+        work += offs.len() / 8;
         // the share of the disc's tiles within the map: the edge of the map is not
         // "known land", so strips along it are worth as much as open country (left
         // for later they cost a long walk back)
         let gain = unknown as f32 / inside.max(1) as f32;
-        let u = ub * (1.0 - GAIN_WEIGHT + GAIN_WEIGHT * gain);
+        let u = u * (1.0 - GAIN_WEIGHT + GAIN_WEIGHT * gain);
         top = top.max(u);
-        scored.push((u, idx));
+        scored.push((u, idx, pocket));
     }
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let best = scored.first().map_or(0.0, |x| x.0);
-    let mut keep: Vec<(f32, u32)> = Vec::with_capacity(TOP);
-    for &(u, idx) in &scored {
+    let mut keep: Vec<(f32, u32, bool)> = Vec::with_capacity(TOP);
+    for &(u, idx, pocket) in &scored {
         if keep.len() >= TOP || u < best * KEEP_FRACTION {
             break;
         }
         let p = Map::center(IVec2::new(idx as i32 % w, idx as i32 / w));
-        if keep.iter().all(|&(_, k)| Map::center(IVec2::new(k as i32 % w, k as i32 / w)).distance(p) >= sight) {
-            keep.push((u, idx));
+        if keep.iter().all(|&(_, k, _)| Map::center(IVec2::new(k as i32 % w, k as i32 / w)).distance(p) >= sight) {
+            keep.push((u, idx, pocket));
         }
     }
-    let Some(&(_, first)) = keep.first() else { return cands[0].idx };
+    let Some(&first) = keep.first() else { return (cands[0].idx, false, work) };
     let picks = match e.unit.as_ref().map(|u| &u.order) {
         Some(Order::Explore { picks, .. }) => *picks,
         _ => 0,
     };
-    let sum: f32 = keep.iter().map(|(u, _)| u.powi(DRAW_POWER)).sum();
-    if !(sum > 0.0) {
-        return first;
+    let sum: f32 = keep.iter().map(|k| k.0.powi(DRAW_POWER)).sum();
+    if sum.is_nan() || sum <= 0.0 {
+        return (first.1, first.2, work);
     }
     let mut x = roll(world.setup.seed, e.id, picks) * sum;
-    for &(u, idx) in &keep {
+    for &(u, idx, pocket) in &keep {
         x -= u.powi(DRAW_POWER);
         if x < 0.0 {
-            return idx;
+            return (idx, pocket, work);
         }
     }
-    keep.last().map_or(first, |k| k.1)
+    let last = keep.last().copied().unwrap_or(first);
+    (last.1, last.2, work)
 }
 
 /// How close to a city's center a tile counts as next to it (its footprint's half

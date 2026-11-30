@@ -1,0 +1,22 @@
+# Lane sweeps (wall following, pockets, look-ahead targets) against the baseline order
+# (commit c2a9960's explore.rs), the two builds of the example run back to back twice on
+# 4 shared cores at a load average of 3 to 8 (other benchmarks running).
+# scripts/explore_bench.sh perf --repeat 7 --threads 1
+# (20 explorers vs 20 idle scouts, Huge Continental seed 31, 5 game minutes)
+
+baseline: exploring mean 0.162 ms (median of 7), lowest 0.124 ms; worst exploring tick 15.61 ms
+sweeps:   exploring mean 0.127 ms (median of 7), lowest 0.100 ms; worst exploring tick  9.73 ms
+baseline: exploring mean 0.163 ms (median of 7), lowest 0.139 ms; worst exploring tick 12.70 ms
+sweeps:   exploring mean 0.134 ms (median of 7), lowest 0.103 ms; worst exploring tick  7.78 ms
+
+The mean tick of the exploring runs fell by about 20 %: the search stops one sight radius
+(was two) beyond the first candidate, and targets aimed a few tiles beyond the nearest
+unexplored tile keep the picks about as rare as before (they settle fewer tiles each).
+Without the look-ahead the same scoring re-picked about every tile walked and the mean
+tick grew by about 40 %.
+
+Wall time of a subset of the tuning suite (Continental, Highlands, Steppe; 1 and 2
+explorers; passive and hard; salt 0; 2 threads), back to back twice: baseline 30.3 s and
+28.5 s, sweeps 23.3 s and 24.0 s (the runs also end sooner: exploring finishes earlier).
+The full tuning suite in sweep-tuning.txt took 323 s only because the machine was busy
+(load average 7 to 8).

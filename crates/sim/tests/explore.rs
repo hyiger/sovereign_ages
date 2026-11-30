@@ -547,6 +547,140 @@ fn a_last_pocket_is_left_to_the_nearest_explorer() {
     }
 }
 
+/// A small unexplored pocket within reach is finished before the scout moves on into
+/// the open unexplored land (left behind, it would cost a long walk back later).
+#[test]
+fn a_small_pocket_next_to_the_unit_is_finished_before_it_moves_on() {
+    let mut p = game(MapKind::Steppe, MapSize::Small, 26);
+    let s = scout(&p);
+    let d = p.d();
+    let sight = fog::entity_sight(&d, p.w(), p.e(s));
+    let mw = p.w().map.w as i32;
+    // a spot on open land 40 tiles from home, the pocket further out, open land between
+    let cpos = p.pos(p.capital());
+    let (here, pocket, out) = {
+        let map = &p.w().map;
+        let open = |c: Vec2, r: i32| (-r..=r).all(|dy| (-r..=r).all(|dx| map.land_walkable(Map::tile_of(c).x + dx, Map::tile_of(c).y + dy)));
+        let out = (Vec2::new(map.w as f32, map.h as f32) * 0.5 - cpos).normalize();
+        let (here, pocket) = (0..12)
+            .map(|k| {
+                let here = Map::center(Map::tile_of(cpos + out * (40.0 + 3.0 * k as f32)));
+                (here, here + out * (sight + 9.0))
+            })
+            .find(|(here, pocket)| open(*here, 2) && open(*pocket, 3) && (1..=(sight as i32 + 6)).all(|k| open(*here + out * k as f32, 0)))
+            .expect("open land out from home");
+        (here, pocket, out)
+    };
+    p.g.world.entities.get_mut(s).unwrap().pos = here;
+    // explored: everything but a pocket of radius 2.5 out there (its near edge 6.5
+    // tiles beyond the scout's sight) and the open land beyond its sight (plus a tile)
+    // back towards home, nearer and with more to see
+    mark_explored_except(&mut p, |t| {
+        let c = Map::center(t);
+        c.distance(pocket) <= 2.5 || (c - here).dot(-out) > sight + 1.0
+    });
+    let pocket_tiles: Vec<IVec2> = (0..p.w().fog.vis[0].len())
+        .map(|i| IVec2::new(i as i32 % mw, i as i32 / mw))
+        .filter(|t| Map::center(*t).distance(pocket) <= 2.5 && !p.w().fog.explored(0, *t))
+        .collect();
+    assert!(pocket_tiles.len() >= 15, "a pocket of {} tiles", pocket_tiles.len());
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    let mut targets = Vec::new();
+    let done = p.run_until(20.0, |p| {
+        if let Some(t) = explore_target(p, s) {
+            if targets.last() != Some(&t) {
+                targets.push(t);
+            }
+        }
+        pocket_tiles.iter().all(|t| p.w().fog.explored(0, *t))
+    });
+    assert!(done, "the pocket was finished (targets {targets:?})");
+    assert!(Map::center(targets[0]).distance(pocket) <= 4.0, "went for the pocket first: {targets:?}, pocket at {pocket:?}");
+    assert!((p.pos(s) - here).dot(-out) < sight, "it did not wander off towards the open land first");
+}
+
+/// The order's main promise: the explorer sweeps without walking back over land it
+/// discovered before. One scout, Medium maps, until it finishes: the share of its walk
+/// over tiles explored more than 8 s before it stepped on them, and tiles walked per
+/// 100 newly explored reachable tiles (as `examples/explore_coverage.rs` measures
+/// them). The order before the lane sweeps and pockets walked 37-45 % of the way over
+/// known land on these maps (7.8-8.7 tiles per 100).
+#[test]
+fn one_scout_sweeps_without_walking_back_over_explored_land() {
+    for (kind, seed, max_again, max_walk) in [(MapKind::Steppe, 12, 0.15, 6.5), (MapKind::Steppe, 13, 0.15, 6.5), (MapKind::Continental, 12, 0.30, 7.6)] {
+        let mut p = game(kind, MapSize::Medium, seed);
+        let s = scout(&p);
+        let tps = p.d().rules.ticks_per_second;
+        let reach = reachable(&p.w().map, Domain::Land, p.pos(s));
+        let mut first_seen = vec![u32::MAX; reach.len()];
+        let scan = |p: &Pilot, first_seen: &mut [u32], tick: u32| {
+            let mut new = 0;
+            for (i, v) in p.w().fog.vis[0].iter().enumerate() {
+                if *v != fog::UNEXPLORED && first_seen[i] == u32::MAX {
+                    first_seen[i] = tick;
+                    new += reach[i] as usize;
+                }
+            }
+            new
+        };
+        scan(&p, &mut first_seen, 0);
+        p.cmd(Command::Explore { units: vec![s], queue: false });
+        let (mut walked, mut again, mut new_tiles) = (0.0f32, 0.0f32, 0usize);
+        let (mut prev, mut tick, mut fog_ver) = (p.pos(s), 0u32, p.w().fog.version);
+        while finished_events(&p, s).is_empty() && tick < 20 * 60 * tps {
+            p.step();
+            tick += 1;
+            if p.w().fog.version != fog_ver {
+                fog_ver = p.w().fog.version;
+                new_tiles += scan(&p, &mut first_seen, tick);
+            }
+            let pos = p.pos(s);
+            let step = pos.distance(prev);
+            prev = pos;
+            let t = Map::tile_of(pos);
+            let seen = first_seen[(t.y as u32 * p.w().map.w + t.x as u32) as usize];
+            walked += step;
+            if seen != u32::MAX && tick - seen > 8 * tps {
+                again += step;
+            }
+        }
+        assert!(!finished_events(&p, s).is_empty(), "{kind:?} {seed}: finished");
+        let (share, per100) = (again / walked, walked / new_tiles as f32 * 100.0);
+        println!("{kind:?} seed {seed}: {:.1} % of {walked:.0} tiles walked over known land, {per100:.2} tiles per 100 new, finished at {:.1} min", share * 100.0, p.time() / 60.0);
+        assert!(share < max_again, "{kind:?} {seed}: {:.1} % of the walk over known land", share * 100.0);
+        assert!(per100 < max_walk, "{kind:?} {seed}: {per100:.2} tiles walked per 100 new");
+    }
+}
+
+/// Random, not a fixed pattern: the same map and scout with only the explorer's random
+/// draws changed (the match seed after setup: its hand and its picks) goes other ways.
+#[test]
+fn explorers_take_other_ways_in_other_games() {
+    let mut runs: Vec<(Vec2, Vec<bool>)> = Vec::new();
+    for salt in 0..4u64 {
+        let mut p = game(MapKind::Continental, MapSize::Medium, 36);
+        p.g.world.setup.seed ^= salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let s = scout(&p);
+        p.cmd(Command::Explore { units: vec![s], queue: false });
+        p.run(150.0);
+        runs.push((p.pos(s), p.w().fog.vis[0].iter().map(|v| *v != fog::UNEXPLORED).collect()));
+    }
+    let mut far = 0.0f32;
+    let mut differ = 0.0f32;
+    for a in 0..runs.len() {
+        for b in (a + 1)..runs.len() {
+            far = far.max(runs[a].0.distance(runs[b].0));
+            let (x, y) = (&runs[a].1, &runs[b].1);
+            let union = x.iter().zip(y).filter(|(i, j)| **i || **j).count();
+            let sym = x.iter().zip(y).filter(|(i, j)| **i != **j).count();
+            differ = differ.max(sym as f32 / union as f32);
+        }
+    }
+    println!("scouts up to {far:.0} tiles apart after 2.5 min; explored areas differ by up to {:.0} %", differ * 100.0);
+    assert!(far > 40.0, "the scouts all ended within {far:.0} tiles of each other");
+    assert!(differ > 0.25, "the explored areas differ by at most {:.0} %", differ * 100.0);
+}
+
 /// Review finding: an Aggressive military explorer walking home never fought back.
 #[test]
 fn explorers_walking_home_defend_themselves() {
