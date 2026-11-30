@@ -27,6 +27,14 @@ pub struct Settings {
     /// Game speed a new match starts at.
     pub default_speed: f32,
     pub show_fps: bool,
+    /// Audio volumes, 0..1 (perceptual; the mixer squares them).
+    pub master_volume: f32,
+    pub music_volume: f32,
+    pub effects_volume: f32,
+    pub interface_volume: f32,
+    pub ambience_volume: f32,
+    /// Silence the game while its window is in the background.
+    pub mute_in_background: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +48,12 @@ impl Default for Settings {
             trackpad_pan: true,
             default_speed: 1.0,
             show_fps: false,
+            master_volume: 0.8,
+            music_volume: 0.6,
+            effects_volume: 0.8,
+            interface_volume: 0.7,
+            ambience_volume: 0.6,
+            mute_in_background: true,
         }
     }
 }
@@ -101,6 +115,9 @@ impl Settings {
         self.pan_speed = self.pan_speed.clamp(0.25, 3.0);
         if ![0.5, 1.0, 1.5, 2.0].contains(&self.default_speed) {
             self.default_speed = 1.0;
+        }
+        for v in [&mut self.master_volume, &mut self.music_volume, &mut self.effects_volume, &mut self.interface_volume, &mut self.ambience_volume] {
+            *v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.8 };
         }
         self
     }
@@ -179,6 +196,25 @@ pub fn window(ctx: &egui::Context, s: &mut Settings) -> bool {
                         ui.selectable_value(&mut s.default_speed, v, format!("{} ({v}×)", speed_name(v)));
                     }
                 });
+                ui.end_row();
+            });
+            ui.add_space(6.0);
+            style::heading(ui, "Audio");
+            egui::Grid::new("settings-audio").num_columns(2).min_col_width(LABEL_W).spacing([16.0, 8.0]).show(ui, |ui| {
+                let percent = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
+                for (label, v, tip) in [
+                    ("Master volume", &mut s.master_volume, "Overall loudness."),
+                    ("Music", &mut s.music_volume, "The generated score."),
+                    ("Effects", &mut s.effects_volume, "Battle, construction and other sounds of the world."),
+                    ("Interface", &mut s.interface_volume, "Clicks, unit acknowledgments, notifications and alerts."),
+                    ("Ambience", &mut s.ambience_volume, "Wind, birds, surf and the distant sounds of your era."),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::Slider::new(v, 0.0..=1.0).custom_formatter(percent)).on_hover_text(tip);
+                    ui.end_row();
+                }
+                ui.label("Mute in background");
+                ui.checkbox(&mut s.mute_in_background, "").on_hover_text("Silence the game while its window is not in front.");
                 ui.end_row();
             });
             ui.add_space(10.0);

@@ -13,8 +13,13 @@
 //! showcase (every unit/building model in a test world; fog unless --reveal),
 //! stress (1600 units of 8 players; SOVEREIGN_RENDER_STATS=1 prints timings).
 //! --cam X,Y,DIST[,YAW_DEG] sets the camera for screenshots.
+//!
+//!   sovereign-ages --render-audio DIR   synthesize every sound effect and a 30 s
+//!                                       battle mix into DIR as WAV files, with a
+//!                                       report (no audio device needed)
 
 mod app;
+mod audio;
 mod camera;
 mod client;
 mod gpu;
@@ -38,6 +43,7 @@ struct Args {
     mouse: Option<(f32, f32)>,
     ui_scale: Option<f32>,
     cam: Option<Vec<f32>>,
+    render_audio: Option<String>,
 }
 
 fn parse_pair(v: &str, sep: char) -> Option<(f32, f32)> {
@@ -46,11 +52,12 @@ fn parse_pair(v: &str, sep: char) -> Option<(f32, f32)> {
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into(), scene_given: false, mouse: None, ui_scale: None, cam: None };
+    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into(), scene_given: false, mouse: None, ui_scale: None, cam: None, render_audio: None };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--screenshot" => a.screenshot = it.next(),
+            "--render-audio" => a.render_audio = it.next(),
             "--ticks" => a.ticks = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--seed" => a.seed = it.next().and_then(|v| v.parse().ok()).unwrap_or(1),
             "--spectate" => a.spectate = true,
@@ -265,6 +272,13 @@ fn apply_render_scene(client: &mut client::Client, args: &Args, showcase: &Optio
 fn main() {
     let args = parse_args();
     let mut defs = Arc::new(sovereign_sim::data::load_embedded());
+    if let Some(dir) = &args.render_audio {
+        if let Err(e) = audio::offline::run(std::path::Path::new(dir), defs) {
+            eprintln!("[audio] {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let showcase = match args.scene.as_str() {
         "showcase" => Some(render::showcase::build(&defs, !args.reveal)),
         "stress" => Some(render::showcase::build_stress(&defs)),

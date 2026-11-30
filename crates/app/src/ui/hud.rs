@@ -248,6 +248,7 @@ fn top_bar(ctx: &egui::Context, s: &mut Session, defs: &Defs, settings: &super::
             let r = Rect::from_min_size(Pos2::new(*rx - bw, cy - 12.0), Vec2::new(bw, 24.0));
             *rx -= bw + 6.0;
             let resp = ui.interact(r, Id::unique(("top-btn", label)), Sense::click()).on_hover_text(tip);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
             let fill = if resp.hovered() { pal::BUTTON_HOVER } else { pal::BUTTON };
             ui.painter().rect(r, CornerRadius::same(3), fill, Stroke::new(1.0, if resp.hovered() { pal::BRONZE } else { pal::BRONZE_DARK }), StrokeKind::Inside);
             ui.painter().galley(r.center() - galley.size() * 0.5, galley, pal::TEXT);
@@ -433,6 +434,7 @@ fn idle_buttons(ctx: &egui::Context, s: &mut Session, defs: &Defs, bottom_left: 
                     format!("Idle military: {n}\nClick or ',' to cycle, Shift-click / Shift+',' to select all")
                 };
                 let resp = resp.on_hover_text(tip);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, active, "idle units"));
                 if resp.clicked() && active {
                     let shift = ui.input(|i| i.modifiers.shift);
                     input::cycle_idle(defs, s, is_worker, shift);
