@@ -557,3 +557,54 @@ fn whole_campaigns_are_deterministic() {
     autoplay(&mut other, &d, 12);
     assert_ne!(a.save().unwrap(), other.save().unwrap());
 }
+
+#[test]
+fn campaign_saved_mid_ai_round_resumes() {
+    // A save taken after the player resolved a defence (the AI round is still
+    // running, nothing pending) must continue with `advance` after loading.
+    let d = defs();
+    for seed in 1..40u64 {
+        let mut c = Campaign::new(&d, setup(5, seed));
+        for _ in 0..12 {
+            if c.status != CampaignStatus::Ongoing {
+                break;
+            }
+            if c.pending.is_none() {
+                c.end_turn(&d).unwrap();
+            }
+            if c.pending.as_ref().is_some_and(|b| b.defender == HUMAN) {
+                c.auto_resolve(&d).unwrap();
+                if c.status != CampaignStatus::Ongoing || c.is_human_turn() || c.pending.is_some() {
+                    break;
+                }
+                let mut l = Campaign::load(&c.save().unwrap()).unwrap();
+                assert!(!l.is_human_turn() && l.pending.is_none());
+                l.advance(&d);
+                assert!(l.is_human_turn() || l.pending.is_some() || l.status != CampaignStatus::Ongoing, "loaded campaign is stuck");
+                check_invariants(&l);
+                return;
+            }
+            while c.pending.is_some() {
+                c.auto_resolve(&d).unwrap();
+                c.advance(&d);
+            }
+        }
+    }
+    panic!("no seed produced an AI attack on the player");
+}
+
+#[test]
+fn corrupt_saves_are_rejected() {
+    let d = defs();
+    let c = Campaign::new(&d, setup(4, 5));
+    let mut bad = c.clone();
+    bad.armies[0].owner = 9;
+    assert!(Campaign::load(&bad.save().unwrap()).is_err());
+    let mut bad = c.clone();
+    bad.armies[0].province = 200;
+    assert!(Campaign::load(&bad.save().unwrap()).is_err());
+    let mut bad = c.clone();
+    bad.active = 7;
+    assert!(Campaign::load(&bad.save().unwrap()).is_err());
+    assert!(Campaign::load(&c.save().unwrap()).is_ok());
+}

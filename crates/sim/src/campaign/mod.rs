@@ -1238,7 +1238,19 @@ impl Campaign {
         if c.provinces.len() != map::province_count() {
             return Err("campaign save does not match this map".into());
         }
-        if c.empires.is_empty() || c.provinces.iter().any(|p| p.owner as usize >= c.empires.len()) {
+        let (ne, np) = (c.empires.len(), map::province_count());
+        let bad_battle = c.pending.as_ref().is_some_and(|b| {
+            b.province as usize >= np || b.from as usize >= np || b.attacker as usize >= ne || b.defender as usize >= ne
+        });
+        if ne == 0
+            || c.active as usize >= ne
+            || bad_battle
+            || c.provinces.iter().any(|p| p.owner as usize >= ne)
+            || c.empires.iter().any(|e| e.capital as usize >= np)
+            || c.armies.iter().any(|a| a.owner as usize >= ne || a.province as usize >= np)
+            || c.reports.iter().any(|r| r.province as usize >= np || r.attacker as usize >= ne || r.defender as usize >= ne)
+            || c.log.iter().any(|l| l.empire.is_some_and(|e| e as usize >= ne))
+        {
             return Err("campaign save is corrupt".into());
         }
         for e in &mut c.empires {

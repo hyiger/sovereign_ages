@@ -48,6 +48,10 @@ const ATTACK: Color32 = Color32::from_rgb(232, 84, 60);
 const MARCH: Color32 = Color32::from_rgb(120, 220, 120);
 const DIM: Color32 = Color32::from_rgb(150, 150, 160);
 
+/// Map zoom range (1 = the whole Expanse fits the view).
+const MIN_ZOOM: f32 = 1.0;
+const MAX_ZOOM: f32 = 4.5;
+
 fn c32(c: (u8, u8, u8)) -> Color32 {
     Color32::from_rgb(c.0, c.1, c.2)
 }
@@ -240,6 +244,8 @@ enum Intent {
     CallOff,
     DismissReport,
     SaveExit,
+    /// Feedback shown in the toast (e.g. why a right-click order is not possible).
+    Notice(String),
 }
 
 pub struct CampaignScreen {
@@ -255,7 +261,6 @@ pub struct CampaignScreen {
     report: Option<BattleReport>,
     /// A real-time battle was launched and has not reported back yet.
     in_battle: bool,
-    needs_advance: bool,
     toast: Option<(String, f64)>,
     time: f64,
 }
@@ -287,10 +292,23 @@ impl CampaignScreen {
             picked_for: 0,
             report: None,
             in_battle: false,
-            needs_advance: false,
             toast: None,
             time: 0.0,
         }
+    }
+
+    /// Centre the map on a province and select it (`zoom` 1 = whole map).
+    pub fn focus(&mut self, p: ProvinceId, zoom: f32) {
+        if (p as usize) < cmap::province_count() {
+            self.selected = Some(p);
+            self.center = cmap::province(p).label;
+            self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        }
+    }
+
+    /// The player may give orders: their turn, and no battle or report waiting.
+    fn can_act(&self) -> bool {
+        self.campaign.is_human_turn() && self.campaign.pending.is_none() && self.report.is_none() && !self.in_battle
     }
 
     pub fn save_string(&self) -> Option<String> {
@@ -392,8 +410,10 @@ impl CampaignScreen {
 
     pub fn show_ui(&mut self, ui: &mut egui::Ui, defs: &Defs) -> Option<CampaignAction> {
         self.time = ui.input(|i| i.time);
-        if self.needs_advance && self.report.is_none() && !self.in_battle {
-            self.needs_advance = false;
+        // Let the AI empires continue their turns once nothing waits on the
+        // player. Derived from the campaign state (not a flag) so a campaign
+        // saved mid-round, e.g. while a battle report was open, resumes too.
+        if self.report.is_none() && !self.in_battle && self.campaign.pending.is_none() && self.campaign.status == CampaignStatus::Ongoing && !self.campaign.is_human_turn() {
             self.campaign.advance(defs);
         }
         let mut intents: Vec<Intent> = Vec::new();
@@ -475,12 +495,11 @@ impl CampaignScreen {
                 },
                 Intent::CallOff => self.campaign.cancel_attack().map_err(|e| e.to_string()),
                 Intent::DismissReport => {
+                    // the AI round (if one was interrupted) resumes next frame in `show_ui`
                     self.report = None;
-                    if !self.campaign.is_human_turn() {
-                        self.needs_advance = true;
-                    }
                     Ok(())
                 }
+                Intent::Notice(msg) => Err(msg),
                 Intent::SaveExit => {
                     action = Some(CampaignAction::ExitToMenu);
                     Ok(())
@@ -511,7 +530,7 @@ impl CampaignScreen {
                     intents.push(Intent::SaveExit);
                 }
                 ui.add_space(6.0);
-                let can_end = c.is_human_turn() && c.pending.is_none() && self.report.is_none() && !self.in_battle;
+                let can_end = self.can_act();
                 let btn = egui::Button::new(RichText::new("  End Turn  ").size(15.0).strong().color(Color32::from_rgb(30, 22, 8))).fill(GOLD);
                 if ui.add_enabled(can_end, btn).on_hover_text("Let the other empires move (Enter)").clicked() {
                     intents.push(Intent::EndTurn);
@@ -528,7 +547,7 @@ impl CampaignScreen {
     fn side_panel(&self, ui: &mut egui::Ui, defs: &Defs, intents: &mut Vec<Intent>) {
         let c = &self.campaign;
         let me = c.human();
-        let can_act = c.is_human_turn() && c.pending.is_none() && self.report.is_none();
+        let can_act = self.can_act();
 
         // realm header
         ui.horizontal(|ui| {
@@ -547,15 +566,15 @@ impl CampaignScreen {
         });
         ui.label(
             RichText::new(format!(
-                "{} provinces · {} troops · {} of {} needed to win",
+                "{} provinces ({} to win) · {} troops",
                 c.province_count_of(HUMAN),
+                (c.provinces.len() as f32 * sovereign_sim::campaign::WIN_FRACTION).ceil() as u32,
                 c.armies_of(HUMAN).map(|a| a.troops.total()).sum::<u32>(),
-                c.province_count_of(HUMAN),
-                (c.provinces.len() as f32 * sovereign_sim::campaign::WIN_FRACTION).ceil() as u32
             ))
             .size(12.0)
             .color(DIM),
-        );
+        )
+        .on_hover_text("Hold that many provinces, or every capital, to win the campaign.");
 
         // cards held
         ui.add_space(6.0);
@@ -794,22 +813,62 @@ impl CampaignScreen {
 
     fn map_view(&mut self, ui: &mut egui::Ui, defs: &Defs, intents: &mut Vec<Intent>) {
         let rect = ui.available_rect_before_wrap();
+        // a tiny or collapsed window leaves no room: skip (dividing by a zero scale
+        // would poison the view centre with NaN for good)
+        if rect.width() < 16.0 || rect.height() < 16.0 {
+            return;
+        }
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let fit = (rect.width() / cmap::MAP_W).min(rect.height() / cmap::MAP_H) * 0.96;
+        if !(self.center.0.is_finite() && self.center.1.is_finite() && self.zoom.is_finite()) {
+            self.center = (cmap::MAP_W * 0.5, cmap::MAP_H * 0.5);
+            self.zoom = MIN_ZOOM;
+        }
 
-        // pan & zoom
+        // pan: drag with any button, arrows/WASD (H = home); scrolling below
         if resp.dragged() {
             let d = resp.drag_delta();
             let s = fit * self.zoom;
             self.center.0 -= d.x / s;
             self.center.1 -= d.y / s;
         }
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let (dir, home, dt) = ui.input(|i| {
+                let k = |a: egui::Key, b: egui::Key| (i.key_down(a) || i.key_down(b)) as i32 as f32;
+                let dir = Vec2::new(k(egui::Key::ArrowRight, egui::Key::D) - k(egui::Key::ArrowLeft, egui::Key::A), k(egui::Key::ArrowDown, egui::Key::S) - k(egui::Key::ArrowUp, egui::Key::W));
+                (dir, i.key_pressed(egui::Key::H) && i.modifiers.is_none(), i.stable_dt.min(0.1))
+            });
+            if dir != Vec2::ZERO {
+                let speed = 420.0 / self.zoom;
+                self.center.0 += dir.x * speed * dt;
+                self.center.1 += dir.y * speed * dt;
+                ui.ctx().request_repaint();
+            }
+            if home {
+                let cap = self.campaign.human().capital;
+                let owned = self.campaign.owner(cap) == HUMAN;
+                let target = if owned { Some(cap) } else { self.campaign.armies_of(HUMAN).max_by_key(|a| a.troops.total()).map(|a| a.province) };
+                if let Some(p) = target {
+                    self.center = cmap::province(p).label;
+                    intents.push(Intent::Select(Some(p)));
+                }
+            }
+        }
         if resp.hovered() {
-            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            let factor = pinch * (scroll * 0.0018).exp();
+            let (scroll, pinch, source) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.scroll_source()));
+            // macOS convention: two-finger trackpad scrolling (and its momentum) pans
+            // and pinching zooms; a mouse wheel zooms (its horizontal axis pans)
+            let finger = matches!(source, Some(egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum));
+            let pan = if finger { scroll } else { Vec2::new(scroll.x, 0.0) };
+            if pan != Vec2::ZERO {
+                self.center.0 -= pan.x / (fit * self.zoom);
+                self.center.1 -= pan.y / (fit * self.zoom);
+            }
+            let wheel = if finger { 0.0 } else { scroll.y };
+            let factor = pinch * (wheel * 0.0028).exp();
             if (factor - 1.0).abs() > 1e-4 {
                 let old = self.zoom;
-                self.zoom = (self.zoom * factor).clamp(1.0, 4.5);
+                self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
                 if let Some(mp) = resp.hover_pos() {
                     // keep the point under the cursor fixed
                     let (s0, s1) = (fit * old, fit * self.zoom);
@@ -833,14 +892,25 @@ impl CampaignScreen {
         if resp.clicked() {
             intents.push(Intent::Select(hovered));
         }
+        let can_act = self.can_act();
         let c = &self.campaign;
-        let mover = self.selected.and_then(|p| c.army_at(p)).filter(|a| a.owner == HUMAN && !a.moved && c.is_human_turn() && c.pending.is_none());
+        let mover = self.selected.and_then(|p| c.army_at(p)).filter(|a| a.owner == HUMAN && !a.moved && can_act);
         let legal: Vec<ProvinceId> = mover.map(|a| c.legal_moves(a.id)).unwrap_or_default();
         if resp.secondary_clicked() {
-            if let (Some(a), Some(q)) = (mover, hovered) {
-                if legal.contains(&q) {
-                    intents.push(Intent::Move { army: a.id, to: q, half: self.send_half });
+            match (mover, hovered) {
+                (Some(a), Some(q)) if legal.contains(&q) => intents.push(Intent::Move { army: a.id, to: q, half: self.send_half }),
+                (Some(a), Some(q)) if q != a.province => {
+                    let why = if !cmap::are_adjacent(a.province, q) {
+                        "Armies march one province per turn.".to_string()
+                    } else {
+                        format!("An army can hold at most {} troops.", sovereign_sim::campaign::MAX_STACK)
+                    };
+                    intents.push(Intent::Notice(why));
                 }
+                (None, Some(_)) if can_act && self.selected.and_then(|p| c.army_at(p)).is_some_and(|a| a.owner == HUMAN && a.moved) => {
+                    intents.push(Intent::Notice("This army has already moved this turn.".into()));
+                }
+                _ => {}
             }
         }
 
@@ -859,14 +929,14 @@ impl CampaignScreen {
         }
 
         // legend + toast
-        let lg = Rect::from_min_size(rect.left_bottom() + Vec2::new(10.0, -30.0), Vec2::new(rect.width() - 20.0, 22.0));
-        painter.text(
-            lg.left_center(),
-            Align2::LEFT_CENTER,
-            "Left-click: select · Right-click: march / attack · Drag: pan · Scroll: zoom",
+        let legend = painter.layout_no_wrap(
+            "Left-click: select · Right-click: march / attack · Drag / arrows: pan · Wheel / pinch: zoom · H: home".to_string(),
             FontId::proportional(12.0),
-            alpha(LABEL, 0.55),
+            alpha(LABEL, 0.75),
         );
+        let lr = Rect::from_min_size(rect.left_bottom() + Vec2::new(8.0, -10.0 - legend.size().y - 6.0), legend.size() + Vec2::new(12.0, 6.0));
+        painter.rect_filled(lr, CornerRadius::same(4), alpha(Color32::from_rgb(8, 14, 24), 0.55));
+        painter.galley(lr.min + Vec2::new(6.0, 3.0), legend, LABEL);
         if let Some((msg, t0)) = &self.toast {
             let age = (self.time - t0) as f32;
             if age < 3.5 {
@@ -979,8 +1049,9 @@ impl CampaignScreen {
             let pulse = 0.6 + 0.4 * (self.time as f32 * 5.0).sin().abs();
             draw_arrow(painter, p0, p1, alpha(ATTACK, pulse), (4.0 * s).clamp(3.0, 6.0), cmap::is_sea_link(b.from, b.province), None);
         }
-        // battles fought this turn
-        for r in c.reports.iter().filter(|r| r.turn == c.turn) {
+        // battles since the player's last turn: this round's, plus those the other
+        // empires fought after the player ended the previous round (they act after the player)
+        for r in c.reports.iter().filter(|r| r.turn == c.turn || (r.turn + 1 == c.turn && r.attacker != HUMAN)) {
             let p = xf.p(ps[r.province as usize].label) + Vec2::new(0.0, -name_size * 1.9);
             draw_swords(painter, p, (7.0 * s.sqrt()).clamp(5.0, 11.0), if r.attacker_won() { ATTACK } else { Color32::from_rgb(220, 220, 220) });
         }
@@ -1036,8 +1107,15 @@ impl CampaignScreen {
         }
         if let Some(b) = &c.pending {
             if b.id != self.picked_for {
+                // start from the cards already chosen for this battle (e.g. in a loaded save)
                 self.picked_for = b.id;
-                self.picked_cards.clear();
+                self.picked_cards = if b.attacker == HUMAN {
+                    b.attacker_cards.clone()
+                } else if b.defender == HUMAN {
+                    b.defender_cards.clone()
+                } else {
+                    Vec::new()
+                };
             }
             battle_window(ctx, defs, c, b, &self.picked_cards, intents);
             return;
