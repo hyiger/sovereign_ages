@@ -672,6 +672,9 @@ pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs, blocked: bool) {
         // right-click only ever cancels queued production (also on a button that is
         // disabled because the item is already in progress)
         let cancellable = matches!(b.act, Act::Train(_) | Act::Research(_) | Act::Era);
+        if !blocked && left {
+            crate::audio::cue(if b.enabled { crate::audio::Cue::Click } else { crate::audio::Cue::Denied });
+        }
         if !blocked {
             if left && b.enabled {
                 fired = Some((b.act.clone(), ui.input(|i| i.modifiers.shift), false));

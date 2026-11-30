@@ -1,5 +1,6 @@
 //! Windowed runtime: winit event loop, surface management, frame pacing.
 
+use crate::audio::Audio;
 use crate::client::Client;
 use crate::gpu::Gpu;
 use crate::render::{EguiFrame, Renderer};
@@ -27,19 +28,22 @@ struct Running {
 pub struct App {
     client: Client,
     running: Option<Running>,
+    audio: Audio,
 }
 
 impl App {
-    pub fn new(client: Client) -> App {
-        App { client, running: None }
+    pub fn new(client: Client, audio: Audio) -> App {
+        App { client, running: None, audio }
     }
 }
 
 pub fn run(client: Client) {
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(client);
+    let audio = Audio::start();
+    let mut app = App::new(client, audio);
     event_loop.run_app(&mut app).expect("run app");
+    app.audio.shutdown();
 }
 
 impl ApplicationHandler for App {
@@ -81,7 +85,9 @@ impl ApplicationHandler for App {
         self.client.on_event(&event, resp.consumed);
         match event {
             WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Focused(focused) => self.audio.set_focused(focused),
             WindowEvent::Occluded(occluded) => {
+                self.audio.set_occluded(occluded);
                 r.occluded = occluded;
                 el.set_control_flow(if occluded { ControlFlow::Wait } else { ControlFlow::Poll });
                 if !occluded {
@@ -124,6 +130,7 @@ impl ApplicationHandler for App {
                 let raw = r.egui_state.take_egui_input(&r.window);
                 let client = &mut self.client;
                 let out = r.egui_ctx.run_pass(raw, |ctx| client.ui(ctx));
+                self.audio.frame(&self.client, &out.platform_output, dt);
                 r.egui_state.handle_platform_output(&r.window, out.platform_output);
                 let primitives = r.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
                 let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -140,6 +147,10 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.audio.shutdown();
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {

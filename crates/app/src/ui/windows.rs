@@ -353,6 +353,7 @@ fn market(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut bool) {
             });
     }
     if let Some(c) = cmd {
+        crate::audio::cue(crate::audio::Cue::Coins);
         s.game.command(viewer, c);
     }
 }
