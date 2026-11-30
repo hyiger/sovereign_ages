@@ -25,7 +25,11 @@ pub const WORKER_RES: [Resource; 4] = [Resource::Food, Resource::Timber, Resourc
 pub struct Targets {
     /// Worker gatherers wanted per resource (index by `Resource::idx`).
     pub workers: [usize; 6],
+    /// Gatherers to place (every worker owned is put to use).
     pub total_workers: usize,
+    /// Workers to train up to (the era table and the economy's population
+    /// share; never ratchets up with the workers already owned).
+    pub train_workers: usize,
     pub scholars: usize,
     pub boats: usize,
     pub caravans: usize,
@@ -59,6 +63,14 @@ pub fn compute_targets(ctx: &mut Ctx) {
         * 60.0;
     let fishing_docks = ctx.v.of_type(ctx.ids.dock).filter(|b| b.constructed && economy::building_efficiency(ctx.defs, ctx.world, b.id) > 0.0).count();
     tg.boats = (fishing_docks * 5).min(ceil_div(mods.gather_cap[0] * 0.5, boat_rate));
+    // enemy warships off our docks sink new boats as fast as they are built:
+    // no replacements (the dock trains warships instead) until they are gone
+    let raided = ctx.v.foes.iter().any(|f| {
+        f.fighter && f.domain == crate::defs::Domain::Water && ctx.v.of_type(ctx.ids.dock).any(|d| d.pos.distance(f.pos) < 25.0)
+    });
+    if raided {
+        tg.boats = tg.boats.min(ctx.v.boats.len());
+    }
     let boats_now = ctx.v.boats.len().min(tg.boats);
 
     let mut need = [0usize; 6];
@@ -76,9 +88,13 @@ pub fn compute_targets(ctx: &mut Ctx) {
     if wells_possible(ctx) && oil_near {
         need[5] = ceil_div(mods.gather_cap[5] * 0.97, ctx.worker_rate(Resource::Fuel));
     }
-    // ore matters little before the Bronze Era (no ore costs for workers/farms/camps)
+    // ore matters little before the Iron Era: early units, farms and camps
+    // cost none, only a few techs and towers do (the Feudal advance needs 200)
+    let ore = ctx.p.res.ore;
     if era == 0 {
-        need[2] = need[2].min(3);
+        need[2] = if ore >= 120.0 { 0 } else { need[2].min(2) };
+    } else if era == 1 && ore > 250.0 {
+        need[2] = need[2].min(2);
     }
     // big ore/fuel stockpiles need fewer gatherers (the market turns the rest into gold)
     let high = 400.0 + 200.0 * era as f32;
@@ -105,29 +121,41 @@ pub fn compute_targets(ctx: &mut Ctx) {
     }
     let academies = ctx.v.count(ctx.ids.academy);
     let mut sk = ceil_div(mods.gather_cap[4] * 0.97, srate);
-    if ctx.p.res.knowledge > 500.0 + 250.0 * era as f32 {
+    // knowledge only buys research, and research also needs the other
+    // resources: a growing pile means fewer scholars
+    if ctx.p.res.knowledge > 300.0 + 100.0 * era as f32 {
         sk /= 2;
-    } else if ctx.p.res.knowledge > 300.0 + 150.0 * era as f32 {
+    } else if ctx.p.res.knowledge > 150.0 + 75.0 * era as f32 {
         sk = sk * 3 / 4;
     }
     // knowledge is a minor share of most costs: a few scholars per era are enough
-    let by_era = 3 + 2 * era as usize;
+    let by_era = 2 + era as usize + era as usize / 2;
     tg.scholars = ((sk.min(by_era) as f32 * ctx.prm.worker_mult.min(1.0) + 0.49) as usize).min(academies * 8);
+    // a big pile: no more scholars at all until research catches up
+    if ctx.p.res.knowledge > 450.0 + 150.0 * era as f32 {
+        tg.scholars = tg.scholars.min(ctx.v.scholars.len().min(2));
+    }
 
     // caravans (gold): only once a market stands
     if ctx.v.count_built(ctx.ids.market) > 0 {
         let rares = ctx.map.rare_tiles.iter().filter(|(t, _)| ctx.owner(*t) == ctx.me).count().min(4);
         tg.caravans = ctx.prm.caravan_table(era) + rares + (cities - 1);
+        // gold piling up: the population is better spent elsewhere
+        if ctx.p.res.gold > 700.0 + 200.0 * era as f32 {
+            tg.caravans /= 2;
+        }
     }
 
     // population share of the economy
-    let share = ctx.prm.econ_share + if era <= 1 { 0.1 } else { 0.0 };
+    // (late in the game the population goes to the army: caps are high by then)
+    let share = ctx.prm.econ_share + if era <= 1 { 0.1 } else if era >= 5 { -0.06 } else { 0.0 };
     let econ_pop = (ctx.p.mods.pop_cap as f32 * share) as usize;
     let others = tg.scholars + tg.boats + tg.caravans;
     let limit = (table as usize).min(econ_pop.saturating_sub(others)).max(6);
     // workers we already own are always put to use (they are paid for)
     let total = sum.min(limit.max(ctx.v.workers.len()));
     tg.total_workers = total;
+    tg.train_workers = sum.min(limit);
     if sum > 0 {
         // scaled down evenly, food weighted up: every purchase needs it
         let wt = |r: Resource| match r {
@@ -317,72 +345,86 @@ pub fn assign_specialists(ctx: &mut Ctx) {
     }
 }
 
-/// Train workers, scholars, boats and caravans toward their targets.
+/// Train workers, scholars, boats and caravans toward their targets. The class
+/// furthest below its target goes first, so caravans (gold) and scholars are
+/// not starved by an endless queue of workers.
 pub fn train_civilians(ctx: &mut Ctx) {
-    // workers: gatherers + a couple of builders
+    struct Class {
+        line: crate::ids::UnitLineId,
+        sites: Vec<usize>,
+        target: usize,
+        have: usize,
+        weight: f32,
+        worker: bool,
+        blocked: bool,
+    }
+    let mut classes: Vec<Class> = Vec::new();
     if let Some(line) = ctx.ids.worker {
+        // gatherers + a couple of builders
         let builders = 2 + ctx.v.city_sites.len() * 2;
         let have = ctx.v.workers.len() + ctx.queued(Some(line));
-        let mut want = (ctx.tg.total_workers + builders).saturating_sub(have);
-        let cities: Vec<usize> = ctx.v.cities.clone();
-        for bi in cities {
-            if want == 0 {
-                break;
-            }
-            let b = &ctx.v.blds[bi];
-            if b.queue >= 2 || b.queue_has_era {
-                continue;
-            }
-            let Some((_, cost, pop)) = ctx.line_cost(line) else { break };
-            // a minimal workforce is always rebuilt; beyond it workers respect the savings
-            let ok = ctx.can_buy(Cat::Eco, &cost) || (ctx.v.workers.len() < 8 && ctx.can_buy_any(&cost));
-            if ctx.pop_room < pop as i32 {
-                break;
-            }
-            if !ok {
-                ctx.want(Cat::Eco, cost);
-                break;
-            }
-            if ctx.can_buy(Cat::Eco, &cost) {
-                ctx.train(Cat::Eco, bi, line, cost, pop);
-            } else {
-                ctx.buy_any(Cat::Eco, cost);
-                ctx.train(Cat::Eco, bi, line, Res::ZERO, pop);
-            }
-            want -= 1;
-        }
+        // workers standing idle with nowhere to work (gather buildings lost, no
+        // timber to rebuild) are not joined by more
+        let idle = ctx.v.workers.iter().filter(|&&i| ctx.v.units[i].job == Job::Idle).count();
+        let target = if idle >= 4 { 0 } else { ctx.tg.train_workers + builders };
+        classes.push(Class { line, sites: ctx.v.cities.clone(), target, have, weight: 1.0, worker: true, blocked: false });
     }
-    let specialists = [
-        (ctx.ids.scholar, ctx.ids.academy, ctx.tg.scholars, ctx.v.scholars.len()),
-        (ctx.ids.boat, ctx.ids.dock, ctx.tg.boats, ctx.v.boats.len()),
-        (ctx.ids.caravan, ctx.ids.market, ctx.tg.caravans, ctx.v.caravans.len()),
-    ];
-    for (line, bt, target, have) in specialists {
+    let gold_short = ctx.p.res.gold < 150.0 + 50.0 * ctx.era() as f32;
+    for (line, bt, target, have, weight) in [
+        (ctx.ids.scholar, ctx.ids.academy, ctx.tg.scholars, ctx.v.scholars.len(), 0.8),
+        (ctx.ids.boat, ctx.ids.dock, ctx.tg.boats, ctx.v.boats.len(), 1.0),
+        (ctx.ids.caravan, ctx.ids.market, ctx.tg.caravans, ctx.v.caravans.len(), if gold_short { 1.2 } else { 0.8 }),
+    ] {
         let (Some(line), Some(bt)) = (line, bt) else { continue };
-        let mut want = target.saturating_sub(have + ctx.queued(Some(line)));
-        let sites: Vec<usize> = ctx.v.by_type[bt.idx()].clone();
-        for bi in sites {
-            if want == 0 {
-                break;
-            }
-            let b = &ctx.v.blds[bi];
-            if !b.constructed || b.queue >= 2 {
-                continue;
-            }
-            if Some(bt) == ctx.ids.dock && economy::building_efficiency(ctx.defs, ctx.world, b.id) <= 0.0 {
-                continue;
-            }
-            let Some((_, cost, pop)) = ctx.line_cost(line) else { break };
-            if ctx.pop_room < pop as i32 {
-                break;
-            }
-            if !ctx.can_buy(Cat::Eco, &cost) {
-                ctx.want(Cat::Eco, cost);
-                break;
-            }
-            ctx.train(Cat::Eco, bi, line, cost, pop);
-            want -= 1;
+        let have = have + ctx.queued(Some(line));
+        classes.push(Class { line, sites: ctx.v.by_type[bt.idx()].clone(), target, have, weight, worker: false, blocked: false });
+    }
+    for _ in 0..6 {
+        let pick = classes
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !c.blocked && c.have < c.target)
+            .min_by(|(_, a), (_, b)| {
+                let f = |c: &Class| c.have as f32 / c.target.max(1) as f32 / c.weight;
+                f(a).total_cmp(&f(b))
+            })
+            .map(|(i, _)| i);
+        let Some(ci) = pick else { break };
+        let line = classes[ci].line;
+        let Some((_, cost, pop)) = ctx.line_cost(line) else {
+            classes[ci].blocked = true;
+            continue;
+        };
+        if ctx.pop_room < pop as i32 {
+            break;
         }
+        let worker = classes[ci].worker;
+        let site = classes[ci].sites.iter().copied().find(|&bi| {
+            let b = &ctx.v.blds[bi];
+            if worker {
+                b.queue < 2 && !b.queue_has_era
+            } else {
+                b.constructed
+                    && b.queue < 2
+                    && (Some(b.bt) != ctx.ids.dock || economy::building_efficiency(ctx.defs, ctx.world, b.id) > 0.0)
+            }
+        });
+        let Some(bi) = site else {
+            classes[ci].blocked = true;
+            continue;
+        };
+        // a minimal workforce is always rebuilt; beyond it workers respect the savings
+        if ctx.can_buy(Cat::Eco, &cost) {
+            ctx.train(Cat::Eco, bi, line, cost, pop);
+        } else if worker && ctx.v.workers.len() < 8 && ctx.can_buy_any(&cost) {
+            ctx.buy_any(Cat::Eco, cost);
+            ctx.train(Cat::Eco, bi, line, Res::ZERO, pop);
+        } else {
+            ctx.want(Cat::Eco, cost);
+            classes[ci].blocked = true;
+            continue;
+        }
+        classes[ci].have += 1;
     }
 }
 
@@ -452,30 +494,34 @@ pub fn caravans(ctx: &mut Ctx) {
     }
 }
 
-/// Sell big surpluses, buy what is short when rich in gold.
+/// Sell big surpluses, buy what the banks are short of with spare gold.
 pub fn market(ctx: &mut Ctx, think: u32) {
-    if think % 3 != 0 || ctx.v.count_built(ctx.ids.market) == 0 {
+    if ctx.v.count_built(ctx.ids.market) == 0 {
+        return;
+    }
+    // a big gold reserve trades every think, otherwise every other think
+    let rich_gold = ctx.avail.gold > 600.0 + 150.0 * ctx.era() as f32;
+    if think % 2 != 0 && !rich_gold {
         return;
     }
     let era = ctx.era() as f32;
     let res = ctx.avail;
     let tradeable = [Resource::Food, Resource::Timber, Resource::Ore, Resource::Fuel];
-    let surplus = 250.0 + 150.0 * era;
-    let short = 150.0 + 60.0 * era;
     let m = &ctx.world.market;
-    // what is needed: savings shortfalls first, then low stocks
+    // what the categories are saving for this think (and what they hold)
+    let wanted = ctx.goal.iter().fold(crate::res::Res::ZERO, |a, b| a + *b);
     let held = ctx.hold.iter().fold(crate::res::Res::ZERO, |a, b| a + *b);
-    let lacking = tradeable
-        .iter()
-        .copied()
-        .filter(|r| *r != Resource::Fuel || ctx.era() >= 5)
-        .filter(|r| res[*r] < short || res[*r] < held[*r])
-        .min_by(|a, b| (res[*a] - held[*a]).total_cmp(&(res[*b] - held[*b])));
+    let need = |r: Resource| wanted[r].max(held[r]);
+    let surplus = 200.0 + 100.0 * era;
+    let short = 150.0 + 60.0 * era;
+    // something the banks wait for is short: trade a moderate excess for it
+    let starved = tradeable.iter().any(|r| (*r != Resource::Fuel || ctx.era() >= 5) && res[*r] + 1.0 < need(*r));
+    let spare = |r: Resource| res[r] - need(r) - if starved { 150.0 + 75.0 * era } else { surplus + 100.0 };
     let rich = tradeable
         .iter()
         .copied()
-        .filter(|r| res[*r] > surplus + held[*r] + 100.0)
-        .max_by(|a, b| (res[*a] - held[*a]).total_cmp(&(res[*b] - held[*b])));
+        .filter(|r| spare(*r) > 0.0 && res[*r] - need(*r) >= 100.0)
+        .max_by(|a, b| spare(*a).total_cmp(&spare(*b)));
     if let Some(r) = rich {
         if m.sell_price(r) >= 45.0 {
             ctx.push(Command::MarketSell { res: r, amount: 100.0 });
@@ -483,9 +529,15 @@ pub fn market(ctx: &mut Ctx, think: u32) {
             return;
         }
     }
+    let lacking = tradeable
+        .iter()
+        .copied()
+        .filter(|r| *r != Resource::Fuel || ctx.era() >= 5)
+        .filter(|r| res[*r] < need(*r) || res[*r] < short)
+        .min_by(|a, b| (res[*a] - need(*a).max(short)).total_cmp(&(res[*b] - need(*b).max(short))));
     if let Some(r) = lacking {
         let price = m.buy_price(r) / ctx.p.mods.market_bonus.max(0.1);
-        let gold_spare = res.gold - held.gold - (150.0 + 60.0 * era);
+        let gold_spare = res.gold - need(Resource::Gold) - (100.0 + 50.0 * era);
         if price <= 220.0 && gold_spare >= price {
             ctx.push(Command::MarketBuy { res: r, amount: 100.0 });
             ctx.avail.gold -= price;

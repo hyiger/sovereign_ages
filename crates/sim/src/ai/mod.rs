@@ -16,26 +16,42 @@
 //! owns and the enemies it can see, then runs the modules in a fixed order:
 //!
 //! 1. `memory` — enemy cities and fighters seen (army estimates, unit types
-//!    for counters, defences met by earlier waves), plus late "scouting
-//!    reports" of enemy capitals so a lost scout never stalls the game.
+//!    for counters, defences met by earlier waves, what stood at a city when
+//!    our own eyes last saw it), plus late "scouting reports" of enemy
+//!    capitals so a lost scout never stalls the game.
 //! 2. `economy` — gatherer targets from the per-minute gather caps (never
 //!    more workers than a capped resource can use), idle workers, rebalancing.
 //! 3. `military::plan_composition` — counter analysis of the enemy units seen.
 //! 4. `budget` — envelope budgeting: income is split into economy / tech /
-//!    growth / army banks by personality- and situation-dependent shares; a
-//!    bank only fills up to its next unaffordable purchase (`Ctx::want`) and
-//!    can hold funds for a big goal (`Ctx::hold`: the next era, a city, an
-//!    obsolete line's upgrade), so no category starves the others.
-//! 5. `research` — era advances (as soon as `min_techs` and the tech bank
-//!    allow), track and building techs, line upgrades; then civilians
-//!    (workers, scholars, boats, caravans) from the economy bank.
-//! 6. `expand` — new cities at good sites (cached lattice search).
+//!    growth / army banks by personality- and situation-dependent shares (the
+//!    economy's share is absolute in peace; research gets more while only the
+//!    next era's cost or techs stand in the way; the army more as the eras pass
+//!    and when a stronger enemy army has been seen); a bank only fills up to
+//!    what it wants this think (`Ctx::want`, component-wise maximum) and can
+//!    hold funds for a big goal (`Ctx::hold`), so no category starves the
+//!    others. The era advance and the first expansion may draw on every bank
+//!    once the stockpile covers them; gather buildings for a resource with no
+//!    income may too (so city savings can never lock up the last timber).
+//! 5. `research` — era advances, track and building techs (Martial when the
+//!    planned population outgrows the cap), line upgrades; then civilians
+//!    (workers, scholars, boats, caravans — the class furthest below its
+//!    target first) from the economy bank.
+//! 6. `expand` — new cities at good sites (cached lattice search; nothing is
+//!    saved for a city while no site exists).
 //! 7. `research::government`, `build` — construction wish list, placement
 //!    (`place`), builders, unstaffed foundations, repairs.
 //! 8. caravans (trade routes, rares), army training, then `military::run`:
-//!    defence, attack waves (gather → march → regroup → assault/capture →
-//!    next city or retreat), Rusher raids, navy, scouting, the leader.
-//! 9. market rebalancing.
+//!    defence (everything nearby concentrates on intruders, falling back under
+//!    the city's arrows when outmatched), a leash on units that chased raiders
+//!    into enemy land, attack waves (gather → march as one body → regroup →
+//!    assault/capture → next city or retreat), Rusher raids, navy, scouting
+//!    (the target city is looked at before an attack), the leader.
+//! 9. market: surpluses are sold for gold and what the banks are short of is
+//!    bought.
+//!
+//! Defence estimates use the square-law power of units (`view::type_power`)
+//! and of armed buildings (`view::structure_power`): an unseen army is assumed
+//! to be its era's usual size, a scouted empty city is attacked by a smaller wave.
 //!
 //! Lower difficulties skip optional modules on some thinks (`Params::attention`),
 //! use less of each gather cap, field smaller armies, follow counters less and

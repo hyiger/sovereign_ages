@@ -18,10 +18,34 @@ use crate::systems::{economy, production};
 /// Minimum seconds between era advances (slower difficulties dawdle).
 fn era_pacing(d: Difficulty) -> f32 {
     match d {
-        Difficulty::Easiest => 420.0,
-        Difficulty::Easy => 270.0,
+        Difficulty::Easiest => 540.0,
+        Difficulty::Easy => 360.0,
         Difficulty::Moderate => 120.0,
         _ => 0.0,
+    }
+}
+
+/// What stands between the player and the next era.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EraGoal {
+    /// Nothing to do (researching it, last era, or pacing).
+    None,
+    /// More techs are needed first (`min_techs`).
+    Techs,
+    /// Only the cost: saving for the advance.
+    Advance,
+}
+
+pub fn era_goal(ctx: &Ctx, brain: &AiBrain) -> EraGoal {
+    let p = ctx.p;
+    let next = p.era as usize + 1;
+    if p.era_researching || next >= ctx.defs.eras.len() || ctx.now - brain.era_time < era_pacing(ctx.prm.difficulty) {
+        return EraGoal::None;
+    }
+    if p.non_upgrade_techs(ctx.defs) < ctx.defs.eras[next].min_techs as u32 {
+        EraGoal::Techs
+    } else {
+        EraGoal::Advance
     }
 }
 
@@ -47,7 +71,20 @@ pub fn era(ctx: &mut Ctx, brain: &mut AiBrain) {
         Personality::Rusher => 0.6,
         _ => 0.85,
     };
-    if !ctx.can_buy_held(Cat::Tech, &cost) {
+    // the advance is the most valuable purchase there is: once the stockpile
+    // covers it, it may draw on the other banks too (not the army's under
+    // attack, not an Expansionist's city savings)
+    let mut others = vec![Cat::Eco];
+    if !ctx.threatened {
+        others.push(Cat::Mil);
+    }
+    if ctx.prm.personality != Personality::Expansionist {
+        others.push(Cat::Grow);
+    }
+    let pooled = others.iter().fold(ctx.bank[Cat::Tech as usize] + ctx.free, |a, c| a + ctx.bank[*c as usize]);
+    let own = ctx.can_buy_held(Cat::Tech, &cost);
+    let planner = ctx.prm.difficulty >= Difficulty::Moderate;
+    if !own && !(planner && super::view::affords(&pooled, &cost)) {
         ctx.hold[Cat::Tech as usize] = cost * k;
         ctx.want(Cat::Tech, cost);
         return;
@@ -67,7 +104,11 @@ pub fn era(ctx: &mut Ctx, brain: &mut AiBrain) {
     ctx.push(Command::AdvanceEra { building: id });
     ctx.v.blds[ci].queue += 1;
     ctx.v.blds[ci].queue_has_era = true;
-    ctx.buy(Cat::Tech, cost);
+    if own {
+        ctx.buy(Cat::Tech, cost);
+    } else {
+        ctx.buy_from(Cat::Tech, cost, &others);
+    }
     brain.era_time = ctx.now;
 }
 
@@ -77,10 +118,29 @@ fn pop_capped(ctx: &Ctx) -> bool {
     p.pop + 4 >= p.mods.pop_cap && p.mods.pop_cap < ctx.defs.rules.max_pop_cap
 }
 
+/// Population the plan needs (gatherers by the era table, specialists, the
+/// army a wave needs) over the current cap: above 1 the cap holds the whole
+/// economy back long before the population actually hits it.
+fn pop_pressure(ctx: &Ctx) -> f32 {
+    let p = ctx.p;
+    if p.mods.pop_cap >= ctx.defs.rules.max_pop_cap {
+        return 0.0;
+    }
+    let tg = &ctx.tg;
+    let workers = ctx.prm.worker_table(ctx.era()) + 3.0 * (ctx.v.cities.len().max(1) as f32 - 1.0);
+    // the army the next eras call for (small at first: the economy comes first)
+    let army = (8.0 + 5.0 * ctx.era() as f32) * ctx.prm.army_mult.max(0.8);
+    (workers + (tg.scholars + tg.caravans + tg.boats) as f32 + army) / p.mods.pop_cap.max(1) as f32
+}
+
+fn pop_tech(ctx: &Ctx, t: TechId) -> bool {
+    let td = ctx.defs.tech(t);
+    td.track == Some(Track::Martial) || td.effects.iter().any(|e| matches!(e, crate::defs::Effect::PopCap(_)))
+}
+
 /// Pop-cap techs are urgent when the population is capped: they may use savings.
 fn urgent(ctx: &Ctx, t: TechId) -> bool {
-    let td = ctx.defs.tech(t);
-    pop_capped(ctx) && (td.track == Some(Track::Martial) || td.effects.iter().any(|e| matches!(e, crate::defs::Effect::PopCap(_))))
+    pop_tech(ctx, t) && (pop_capped(ctx) || pop_pressure(ctx) > 1.25)
 }
 
 /// Line upgrades and military techs are paid from the army bank.
@@ -115,8 +175,9 @@ fn tech_score(ctx: &Ctx, brain: &AiBrain, t: TechId, era_blocked: bool) -> f32 {
         .iter()
         .filter(|r| economy::at_cap(ctx.world, ctx.me, **r))
         .count() as f32;
-    let pop_tight = ctx.p.pop + 8 >= ctx.p.mods.pop_cap;
-    let pop_capped = pop_capped(ctx);
+    let pressure = pop_pressure(ctx);
+    let pop_tight = ctx.p.pop + 8 >= ctx.p.mods.pop_cap || pressure > 1.0;
+    let pop_capped = pop_capped(ctx) || pressure > 1.25;
     let want_city = ctx.p.city_count >= ctx.p.mods.city_limit;
     let mut s = if let Some(track) = td.track {
         let mut s = match track {
@@ -259,8 +320,12 @@ pub fn research(ctx: &mut Ctx, brain: &mut AiBrain) {
         }
         let affordable = if urgent(ctx, t) { ctx.can_buy_held(cat, &cost) } else { ctx.can_buy(cat, &cost) };
         if !affordable {
-            // save for the best tech of the category instead of buying filler
-            if score > 4.0 {
+            // save for the best tech of the category instead of buying filler —
+            // unless it waits on a resource nobody gathers (knowledge before
+            // the first scholars): then the next tech may go first
+            let funds = ctx.funds(cat);
+            let hopeless = Resource::ALL.iter().any(|&r| cost[r] > funds[r] + 1e-3 && ctx.p.income_rate[r] < 3.0);
+            if score > 4.0 && !hopeless {
                 saving.push(cat as usize);
                 ctx.want(cat, cost);
                 // an important army tech (an obsolete line's upgrade) is not eaten by unit training

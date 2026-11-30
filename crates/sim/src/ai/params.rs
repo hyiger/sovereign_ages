@@ -67,8 +67,8 @@ impl Params {
             personality,
             think_ticks: [40, 32, 24, 16, 12, 8][d as usize],
             attention: pick([0.5, 0.65, 0.85, 1.0, 1.0, 1.0]),
-            worker_mult: pick([0.45, 0.6, 0.8, 0.95, 1.0, 1.05]),
-            cap_use: pick([0.45, 0.6, 0.85, 0.97, 1.0, 1.0]),
+            worker_mult: pick([0.4, 0.5, 0.8, 0.95, 1.0, 1.05]),
+            cap_use: pick([0.4, 0.55, 0.85, 0.97, 1.0, 1.0]),
             army_mult: pick([0.35, 0.55, 0.8, 1.1, 1.2, 1.3]),
             counter_accuracy: pick([0.1, 0.3, 0.6, 0.85, 0.95, 1.0]),
             first_attack: pick([1500.0, 1080.0, 720.0, 540.0, 480.0, 420.0]),
@@ -78,7 +78,7 @@ impl Params {
             max_projects: [1, 2, 2, 3, 3, 4][d as usize],
             mil_queue: [1, 1, 2, 2, 3, 3][d as usize],
             research_slots: [1, 1, 2, 2, 3, 3][d as usize],
-            expand_time: pick([900.0, 600.0, 330.0, 240.0, 210.0, 180.0]),
+            expand_time: pick([1200.0, 780.0, 330.0, 240.0, 210.0, 180.0]),
             micro: d >= Moderate,
             rebalance: [0, 1, 1, 2, 3, 3][d as usize],
             home_guard: pick([0.0, 0.0, 0.15, 0.2, 0.2, 0.2]),
@@ -102,7 +102,7 @@ impl Params {
                 p.expand_time *= 1.3;
             }
             Personality::Builder => {
-                p.first_attack *= 1.4;
+                p.first_attack *= 1.25;
                 p.attack_pop += 6;
                 p.worker_mult *= 1.08;
                 p.econ_share = 0.7;
@@ -123,7 +123,7 @@ impl Params {
 
     /// Worker target (gatherers) by era before the cap-driven limit.
     pub fn worker_table(&self, era: u8) -> f32 {
-        const T: [f32; 8] = [18.0, 26.0, 34.0, 42.0, 50.0, 56.0, 60.0, 64.0];
+        const T: [f32; 8] = [21.0, 28.0, 36.0, 44.0, 52.0, 58.0, 62.0, 66.0];
         T[(era as usize).min(7)] * self.worker_mult
     }
 

@@ -56,12 +56,16 @@ fn moderate_ais_reach_feudal_expand_and_fight() {
     let mut g = Game::new(d.clone(), ai_match(7, MapKind::Continental, &ps));
     run_minutes(&mut g, 30.0);
     let mut kills = 0;
+    // a free-for-all may knock one player out; the milestones are checked from
+    // what each AI recorded, so an eliminated player still has to have made them
+    let alive = (0..ps.len()).filter(|&p| g.world.players[p].alive).count();
+    assert!(alive >= 3, "at most one of four Moderate AIs is eliminated in 30 minutes ({alive} alive)");
     for p in 0..ps.len() {
         let pl = &g.world.players[p];
         let b = brain(&g, p);
         let s = &b.stats;
-        assert!(pl.alive, "P{p} survives 30 minutes");
-        assert!(pl.era >= 3, "P{p} ({:?}) reached era {} (< Feudal) in 30 minutes", b.personality, pl.era);
+        let feudal = s.era_reached.get(3).copied();
+        assert!(feudal.is_some_and(|t| t <= 30.0 * 60.0), "P{p} ({:?}) reached the Feudal Era in 30 minutes (era {})", b.personality, pl.era);
         assert!(s.cities_reached.len() >= 2, "P{p} ({:?}) founded a second city", b.personality);
         let idle = s.idle_worker_sum as f64 / s.worker_sum.max(1) as f64;
         assert!(idle < 0.05, "P{p} keeps its workers employed (idle {:.1} %)", idle * 100.0);

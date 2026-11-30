@@ -262,8 +262,19 @@ pub fn plan_composition(ctx: &Ctx, brain: &mut AiBrain) {
     };
     // ships only once a dock stands (some coasts have no site inside our borders)
     let has_dock = ctx.v.count_built(ctx.ids.dock) > 0;
-    let navy_share = if brain.army.navy_wanted && has_dock {
-        ctx.prm.navy_share.max(if brain.army.needs_water { 0.3 } else { 0.0 })
+    // an enemy fleet stronger than ours (it bombards our shores and sinks
+    // our boats) calls for warships whatever the personality
+    let our_navy: f32 = ctx.v.military.iter().map(|&i| &ctx.v.units[i]).filter(|u| u.domain == Domain::Water).map(|u| u.power).sum();
+    let outsailed = brain.mem.enemy_navy > 40.0 && brain.mem.enemy_navy > our_navy * 1.2;
+    let navy_share = if (brain.army.navy_wanted || outsailed) && has_dock {
+        let base = ctx.prm.navy_share.max(if brain.army.needs_water { 0.3 } else { 0.0 });
+        // over land and against an enemy without ships a big fleet idles
+        let base = if !brain.army.needs_water && brain.mem.enemy_navy < 20.0 { base.min(0.2) } else { base };
+        if outsailed {
+            base.max(0.45)
+        } else {
+            base
+        }
     } else {
         0.0
     };
@@ -282,7 +293,9 @@ pub fn plan_composition(ctx: &Ctx, brain: &mut AiBrain) {
     }
     let mut land: Vec<(UnitLineId, f32)> = raw_land.into_iter().filter(|x| can[x.0.idx()]).collect();
     let mut navy: Vec<(UnitLineId, f32)> = raw_navy.into_iter().filter(|x| can[x.0.idx()]).collect();
-    let navy_share = if land.is_empty() { 1.0 } else { navy_share };
+    // with only a dock to train from, ships are the whole army only if a navy
+    // is wanted at all (a fishing dock is no reason to build warships)
+    let navy_share = if land.is_empty() && navy_share > 0.0 { 1.0 } else { navy_share };
     norm(&mut land, 1.0 - navy_share);
     norm(&mut navy, navy_share);
     land.extend(navy);
@@ -312,13 +325,15 @@ fn geography(ctx: &Ctx, brain: &mut AiBrain) {
     }
     brain.army.needs_water = any && across;
     brain.army.navy_wanted =
-        ctx.map.water_frac > 0.08 && (brain.army.needs_water || ctx.prm.personality == Personality::Admiral || ctx.map.water_frac > 0.3);
+        // (the Admiral's heavy navy is for water maps; on land maps it plays balanced)
+        ctx.map.water_frac > 0.08
+            && (brain.army.needs_water || (ctx.prm.personality == Personality::Admiral && ctx.map.water_frac > 0.18) || ctx.map.water_frac > 0.3);
     brain.army.geo_done = true;
 }
 
 /// Military pop to keep free for workers that are still wanted.
 fn worker_pop_hold(ctx: &Ctx) -> i32 {
-    let want = ctx.tg.total_workers + 2;
+    let want = ctx.tg.train_workers + 2;
     if (ctx.v.workers.len() as f32) >= want as f32 * 0.7 || below_floor(ctx) {
         return 0;
     }
@@ -332,7 +347,11 @@ fn military_floor(ctx: &Ctx) -> u32 {
     if ctx.now <= t0 {
         return 0;
     }
-    let goal = (14.0 + 3.0 * ctx.era() as f32) * ctx.prm.army_mult;
+    // a small guard in the Founding Era (the economy and the first era come
+    // first), growing with every era; the Rusher arms from the start
+    let era = ctx.era() as f32;
+    let base = if ctx.prm.personality == Personality::Rusher { 14.0 + 3.0 * era } else { 9.0 + 4.0 * era };
+    let goal = base * ctx.prm.army_mult;
     let per_sec = goal / (ctx.prm.first_attack.clamp(420.0, 720.0) - t0).max(60.0);
     let cap = ctx.p.mods.pop_cap as f32 * 0.45;
     ((ctx.now - t0) * per_sec).min(cap).min(goal * 1.5) as u32
@@ -453,11 +472,12 @@ pub fn train(ctx: &mut Ctx, brain: &mut AiBrain) {
         }
     }
     // a replacement scout while the enemy is still unknown
+    let unscouted = brain.mem.cities.is_empty() || brain.mem.cities.iter().all(|c| !c.scouted(ctx.now, 600.0));
     if ctx.prm.difficulty >= Difficulty::Moderate
         && ctx.v.scouts.is_empty()
-        && brain.mem.cities.is_empty()
+        && unscouted
         && ctx.now - brain.army.last_scout_train > 240.0
-        && ctx.now < 1200.0
+        && ctx.now < 2400.0
     {
         if let (Some(line), Some(&ci)) = (ctx.ids.scout, ctx.v.cities.first()) {
             if let Some((_, cost, pop)) = ctx.line_cost(line) {
@@ -561,6 +581,20 @@ fn reachable(ctx: &Ctx, pos: Vec2) -> bool {
     (a != 0 && a == b) || movement::can_embark(ctx.defs, ctx.world, ctx.me)
 }
 
+/// Is `pos` on our home landmass (no water crossing)?
+fn same_land(ctx: &Ctx, pos: Vec2) -> bool {
+    let Some(home) = ctx.v.home(ctx.p) else { return false };
+    let a = ctx.map.region_near(Map::tile_of(home.pos));
+    a != 0 && a == ctx.map.region_near(Map::tile_of(pos))
+}
+
+/// Our fleet is at least a match for the enemy ships seen (crossing water
+/// under enemy guns sinks the army before it lands).
+fn sea_control(ctx: &Ctx, brain: &AiBrain) -> bool {
+    let ours: f32 = ctx.v.military.iter().map(|&i| &ctx.v.units[i]).filter(|u| u.domain == Domain::Water).map(|u| u.power).sum();
+    ours >= brain.mem.enemy_navy * 0.9
+}
+
 /// Best enemy city to attack from `from`: close, weak, reachable.
 fn pick_target(ctx: &Ctx, brain: &AiBrain, from: Vec2) -> Option<(EntityId, Vec2)> {
     brain
@@ -577,7 +611,28 @@ fn pick_target(ctx: &Ctx, brain: &AiBrain, from: Vec2) -> Option<(EntityId, Vec2
 }
 
 /// Defence: send home units at intruders; workers near them take cover.
+/// Sheltered civilians come out of a building as soon as no enemy fighter is
+/// near it (a fleet off another coast must not keep the scholars locked up).
+fn release_shelters(ctx: &mut Ctx, brain: &AiBrain) {
+    let mut done: Vec<EntityId> = Vec::new();
+    for u in ctx.v.units.iter().filter(|u| u.class.is_civilian()) {
+        let Job::Garrisoned(b) = u.job else { continue };
+        if done.contains(&b) {
+            continue;
+        }
+        done.push(b);
+        let Some(bi) = ctx.v.bld_index(b) else { continue };
+        let pos = ctx.v.blds[bi].pos;
+        let calm = !ctx.v.foes.iter().any(|f| f.fighter && f.pos.distance(pos) < 14.0);
+        let recent = ctx.p.last_under_attack.is_some_and(|t| ctx.now - t < 6.0) && ctx.now < brain.army.alarm_until;
+        if calm && !recent {
+            ctx.cmds.push(Command::Ungarrison { building: b });
+        }
+    }
+}
+
 pub fn defend(ctx: &mut Ctx, brain: &mut AiBrain) {
+    release_shelters(ctx, brain);
     let intr: Vec<usize> = (0..ctx.v.foes.len()).filter(|&i| ctx.v.foes[i].fighter && ctx.v.foes[i].intruder).collect();
     brain.army.defenders.retain(|id| ctx.v.unit_index(*id).is_some());
     if intr.is_empty() {
@@ -601,24 +656,7 @@ pub fn defend(ctx: &mut Ctx, brain: &mut AiBrain) {
             return;
         }
         if ctx.now > brain.army.alarm_until {
-            // all clear: let sheltered workers out, defenders go home
-            let shelters: Vec<EntityId> = ctx
-                .v
-                .units
-                .iter()
-                .filter(|u| u.class.is_civilian())
-                .filter_map(|u| match u.job {
-                    Job::Garrisoned(b) => Some(b),
-                    _ => None,
-                })
-                .collect();
-            let mut done: Vec<EntityId> = Vec::new();
-            for b in shelters {
-                if !done.contains(&b) {
-                    done.push(b);
-                    ctx.push(Command::Ungarrison { building: b });
-                }
-            }
+            // all clear: defenders go home (shelters empty in `release_shelters`)
             brain.army.defenders.clear();
         }
         return;
@@ -645,7 +683,15 @@ pub fn defend(ctx: &mut Ctx, brain: &mut AiBrain) {
         let water = naval * 2 > list.len();
         let mut pool = home_units(ctx, brain, water);
         if water {
-            // ships fight ships; land units cannot reach them
+            // ships fight ships; land units cannot reach them, so those on the
+            // shore pull back under the nearest city's arrows
+            if let Some(c) = ctx.v.nearest_city(pos).map(|c| c.pos) {
+                let shore: Vec<usize> = home_units(ctx, brain, false)
+                    .into_iter()
+                    .filter(|&i| !ctx.is_busy(i) && ctx.v.units[i].pos.distance(pos) < 12.0 && ctx.v.units[i].pos.distance(c) > 6.0)
+                    .collect();
+                order_move(ctx, &shore, c, false, 4.0);
+            }
         } else {
             // land threats are also met by the leader
             if let Some(li) = ctx.v.leader {
@@ -654,11 +700,26 @@ pub fn defend(ctx: &mut Ctx, brain: &mut AiBrain) {
         }
         pool.retain(|&i| !ctx.is_busy(i) && ctx.v.units[i].pos.distance(pos) < 70.0);
         pool.sort_by(|&a, &b| ctx.v.units[a].pos.distance(pos).total_cmp(&ctx.v.units[b].pos.distance(pos)).then(a.cmp(&b)));
-        let need = power * 1.4 + 1.0;
+        // our armed buildings near the fight shoot too
+        let forts: f32 = ctx
+            .v
+            .blds
+            .iter()
+            .filter(|b| b.constructed && b.pos.distance(pos) < 12.0 && ctx.defs.building(b.bt).attack.is_some())
+            .map(|b| {
+                let hp = b.hp * ctx.world.building_type_stat(ctx.defs, ctx.me, b.bt, crate::defs::BuildingStat::Hp);
+                super::view::structure_power(ctx.defs, ctx.world, ctx.me, b.bt, hp, b.garrison)
+            })
+            .sum();
+        let total: f32 = pool.iter().map(|&i| ctx.v.units[i].power.max(1.0)).sum();
+        // concentrate: everything nearby goes in (defenders idle at the rally
+        // point are worth nothing); only far-off units stay out of a small fight
+        let need = (power * 2.0 + 1.0 - forts * 0.5).max(power + 1.0);
         let mut got = 0.0;
         let mut send = Vec::new();
         for i in pool {
-            if got >= need {
+            let near = ctx.v.units[i].pos.distance(pos) < 25.0;
+            if got >= need && !near {
                 break;
             }
             got += ctx.v.units[i].power.max(1.0);
@@ -670,9 +731,18 @@ pub fn defend(ctx: &mut Ctx, brain: &mut AiBrain) {
                 brain.army.defenders.push(id);
             }
         }
-        // engaged units keep fighting; the rest attack-move in
-        let fresh: Vec<usize> = send.iter().copied().filter(|&i| !(ctx.v.units[i].has_target && ctx.v.units[i].pos.distance(pos) < 10.0)).collect();
-        order_move(ctx, &fresh, pos, true, 5.0);
+        let city = ctx.v.nearest_city(pos).map(|c| c.pos);
+        let fall_back = !water && total + forts < power * 1.1 && city.is_some_and(|c| c.distance(pos) > 6.0 && c.distance(pos) < 40.0);
+        if fall_back {
+            // outmatched in the open: fight under the city's arrows instead
+            let c = city.unwrap();
+            let away: Vec<usize> = send.iter().copied().filter(|&i| ctx.v.units[i].pos.distance(c) > 5.0).collect();
+            order_move(ctx, &away, c, false, 4.0);
+        } else {
+            // engaged units keep fighting; the rest attack-move in
+            let fresh: Vec<usize> = send.iter().copied().filter(|&i| !(ctx.v.units[i].has_target && ctx.v.units[i].pos.distance(pos) < 10.0)).collect();
+            order_move(ctx, &fresh, pos, true, 5.0);
+        }
         // outmatched: call the wave home when the heartland is at stake
         let near_capital = capital.is_some_and(|c| c.distance(pos) < 22.0);
         if got < need * 0.7 && !water {
@@ -733,8 +803,22 @@ fn shelter_workers(ctx: &mut Ctx, foes: &[usize]) {
 /// seen recently), at least the fighters seen near it, plus its armed buildings.
 fn defence_estimate(ctx: &Ctx, brain: &AiBrain, target: EntityId, pos: Vec2, owner: PlayerId) -> f32 {
     let near: f32 = ctx.v.foes.iter().filter(|f| f.fighter && f.pos.distance(pos) < 18.0).map(|f| f.power).sum();
-    // an enemy whose army we have never seen is assumed about as strong as ours
-    let army = if brain.mem.knows_army(owner) { brain.mem.army_power(owner) } else { ctx.v.mil_power * 0.8 };
+    // an enemy whose army we have never seen is assumed to keep a standing army
+    // of its era's usual size (not "as strong as ours": that estimate grows with
+    // our own army and a passive enemy would never be attacked)
+    let army = if brain.mem.knows_army(owner) {
+        brain.mem.army_power(owner)
+    } else {
+        match brain.mem.cities.iter().find(|c| c.id == target) {
+            // scouted recently and no army anywhere: what stood at the city
+            Some(c) if c.scouted(ctx.now, 240.0) => c.guards,
+            _ => {
+                let per_pop = if ctx.v.land_pop > 0 { ctx.v.land_power / ctx.v.land_pop as f32 } else { 12.0 };
+                let era = ctx.world.players.get(owner as usize).map_or(ctx.era(), |p| p.era) as f32;
+                ((12.0 + 3.0 * era) * per_pop).min(ctx.v.land_power * 0.8)
+            }
+        }
+    };
     let towers: f32 = ctx
         .v
         .foes
@@ -742,7 +826,13 @@ fn defence_estimate(ctx: &Ctx, brain: &AiBrain, target: EntityId, pos: Vec2, own
         .filter(|f| matches!(f.kind, EntityKind::Building(_)) && f.power > 0.0 && f.pos.distance(pos) < 14.0)
         .map(|f| f.power)
         .sum();
-    army.max(near).max(brain.mem.defence_at(target)) + towers.max(40.0)
+    // structures out of sight: as remembered, at least the city's own arrows
+    let remembered = brain.mem.cities.iter().find(|c| c.id == target).map_or(0.0, |c| c.forts);
+    let city = ctx.ids.city.map_or(0.0, |bt| {
+        let hp = ctx.world.building_type_stat(ctx.defs, owner, bt, crate::defs::BuildingStat::Hp);
+        super::view::structure_power(ctx.defs, ctx.world, owner, bt, hp, 0)
+    });
+    army.max(near).max(brain.mem.defence_at(target)) + towers.max(remembered).max(city)
 }
 
 /// Centroid of the units nearest the target (the front of a wave; stragglers
@@ -765,20 +855,30 @@ pub fn waves(ctx: &mut Ctx, brain: &mut AiBrain) {
     }
     let Some(home) = ctx.v.home(ctx.p).map(|b| b.pos) else { return };
     let Some((target, tpos)) = pick_target(ctx, brain, home) else { return };
+    if !same_land(ctx, tpos) && !sea_control(ctx, brain) {
+        return;
+    }
     let mut pool: Vec<usize> = home_units(ctx, brain, false);
     pool.retain(|&i| ctx.v.units[i].hp > 0.45);
     let pop: u32 = pool.iter().map(|&i| ctx.v.units[i].pop as u32).sum();
-    let need = (ctx.prm.attack_pop + 2 * ctx.era() as u32).min(44);
-    // the pop cap may simply not allow more: then attack with what we have
-    let near_cap = ctx.p.pop + 4 >= ctx.p.mods.pop_cap;
-    if pop < need && !(near_cap && pop >= need * 2 / 3) {
-        return;
+    let mut need = (ctx.prm.attack_pop + 2 * ctx.era() as u32).min(44);
+    // a fleet takes part of the military population: the land wave is smaller
+    if ctx.v.mil_pop > 0 && ctx.v.land_pop < ctx.v.mil_pop {
+        need = ((need * ctx.v.land_pop).div_ceil(ctx.v.mil_pop)).max(need / 2);
     }
     let power: f32 = pool.iter().map(|&i| ctx.v.units[i].power).sum();
     let owner = ctx.world.entities.get(target).map_or(NEUTRAL, |e| e.owner);
     let est = defence_estimate(ctx, brain, target, tpos, owner);
     // every failed wave asks for a bigger margin next time
     let ratio = ctx.prm.attack_ratio * (1.0 + 0.2 * brain.army.failed_waves.min(4) as f32);
+    // the pop cap may simply not allow more: then attack with what we have;
+    // a target scouted as nearly undefended does not need a full wave either
+    let near_cap = ctx.p.pop + 4 >= ctx.p.mods.pop_cap;
+    let scouted = brain.mem.cities.iter().any(|c| c.id == target && c.scouted(ctx.now, 240.0));
+    let crushing = power >= est * ratio * if scouted { 1.2 } else { 2.0 } && pop >= (need / 2).max(6);
+    if pop < need && !(near_cap && pop >= need * 2 / 3) && !crushing {
+        return;
+    }
     if power < est * ratio && !(near_cap && power >= est) {
         return;
     }
@@ -898,12 +998,15 @@ fn step_wave(ctx: &mut Ctx, brain: &mut AiBrain, raid: bool) {
 
     // retreat?
     let enemy_near: f32 = ctx.v.foes.iter().filter(|f| f.fighter && f.pos.distance(c) < 16.0).map(|f| f.power).sum();
-    w.max_enemy = w.max_enemy.max(enemy_near);
-    let beaten = power < w.start_power * if raid { 0.45 } else { 0.33 } && enemy_near > power * 0.7;
-    let too_long = ctx.now - w.started > if raid { 240.0 } else { 720.0 } && w.stage != Stage::Assault;
-    let raid_outmatched = raid && enemy_near > power * 1.1;
+    // armed buildings shooting at the wave count when deciding to give up
+    let forts_near: f32 = ctx.v.foes.iter().filter(|f| f.kind_is_building() && f.power > 0.0 && f.pos.distance(c) < 11.0).map(|f| f.power).sum();
+    w.max_enemy = w.max_enemy.max(enemy_near + forts_near);
+    let beaten = power < w.start_power * if raid { 0.45 } else { 0.33 } && enemy_near + forts_near > power * 0.7;
+    // a wave that cannot get to its target within minutes is stuck (or being worn down)
+    let too_long = ctx.now - w.stage_since > if raid { 240.0 } else { 360.0 } && matches!(w.stage, Stage::Gather | Stage::March);
+    let raid_outmatched = raid && enemy_near + forts_near > power * 1.1;
     // arriving into a defence far stronger than expected: pull back before the wave is wasted
-    let outmatched = !raid && matches!(w.stage, Stage::March | Stage::Assault) && enemy_near > power * 1.8 && power < w.start_power * 0.9;
+    let outmatched = !raid && matches!(w.stage, Stage::March | Stage::Assault) && enemy_near + forts_near > power * 1.8 && power < w.start_power * 0.9;
     if w.stage != Stage::Retreat && (beaten || too_long || raid_outmatched || outmatched) {
         w.stage = Stage::Retreat;
         w.stage_since = ctx.now;
@@ -955,18 +1058,38 @@ fn step_wave(ctx: &mut Ctx, brain: &mut AiBrain, raid: bool) {
                 w.stage = Stage::Assault;
                 w.stage_since = ctx.now;
             } else {
-                let close = fighters.iter().filter(|&&i| ctx.v.units[i].pos.distance(c) < 14.0).count();
-                if close * 10 < fighters.len() * 6 && ctx.now - w.last_regroup > 15.0 {
+                // the body of the wave is what is near its front; reinforcements
+                // still on the road catch up on their own and do not hold it back
+                let (core, late): (Vec<usize>, Vec<usize>) = fighters.iter().copied().partition(|&i| ctx.v.units[i].pos.distance(c) < 28.0);
+                order_move(ctx, &late, c, true, 8.0);
+                let close = core.iter().filter(|&&i| ctx.v.units[i].pos.distance(c) < 14.0).count();
+                if close * 10 < core.len() * 6 && ctx.now - w.last_regroup > 15.0 {
                     // regroup on the centroid, then carry on
                     w.last_regroup = ctx.now;
                     let ahead = c + (tpos - c).normalize_or_zero() * 3.0;
-                    let far: Vec<usize> = fighters.iter().copied().filter(|&i| ctx.v.units[i].pos.distance(c) >= 10.0).collect();
-                    order_move(ctx, &far, ahead, true, 4.0);
-                    let near: Vec<usize> = fighters.iter().copied().filter(|&i| ctx.v.units[i].pos.distance(c) < 10.0).collect();
-                    order_move(ctx, &near, ahead, true, 4.0);
+                    order_move(ctx, &core, ahead, true, 4.0);
                 } else if ctx.now - w.last_regroup > 6.0 {
-                    let idle: Vec<usize> = fighters.iter().copied().filter(|&i| matches!(ctx.v.units[i].job, Job::Idle | Job::Moving)).collect();
-                    order_move(ctx, &idle, tpos, true, 6.0);
+                    // march as one body: fast units that pulled well ahead of the
+                    // front wait for it instead of arriving alone
+                    let cd = c.distance(tpos);
+                    let (ahead, rest): (Vec<usize>, Vec<usize>) = core
+                        .iter()
+                        .copied()
+                        .filter(|&i| matches!(ctx.v.units[i].job, Job::Idle | Job::Moving))
+                        .partition(|&i| ctx.v.units[i].pos.distance(tpos) < cd - 6.0);
+                    let wait: Vec<EntityId> = ahead
+                        .iter()
+                        .copied()
+                        .filter(|&i| !ctx.is_busy(i) && ctx.v.units[i].job == Job::Moving && !ctx.v.units[i].has_target)
+                        .map(|i| ctx.v.units[i].id)
+                        .collect();
+                    for &i in &ahead {
+                        ctx.mark(i);
+                    }
+                    if !wait.is_empty() {
+                        ctx.push(Command::Stop { units: wait });
+                    }
+                    order_move(ctx, &rest, tpos, true, 6.0);
                 }
             }
             order_move(ctx, &siege, c, true, 4.0);
@@ -1166,6 +1289,10 @@ pub fn raids(ctx: &mut Ctx, brain: &mut AiBrain) {
     }
     let Some(home) = ctx.v.home(ctx.p).map(|b| b.pos) else { return };
     let Some((target, tpos)) = pick_target(ctx, brain, home) else { return };
+    // raids are quick strikes over land, not amphibious landings
+    if !same_land(ctx, tpos) {
+        return;
+    }
     let mut pool: Vec<usize> = home_units(ctx, brain, false)
         .into_iter()
         .filter(|&i| {
@@ -1331,6 +1458,22 @@ pub fn scout(ctx: &mut Ctx, brain: &mut AiBrain) {
         brain.army.scout_i = 0;
     }
     let pos = u.pos;
+    // before an attack (or once the first ring is done), look at the nearest
+    // enemy city we know only from reports or have not seen for a while
+    if ctx.now > ctx.prm.first_attack - 240.0 || brain.army.scout_i >= 6 {
+        let stale = brain
+            .mem
+            .cities
+            .iter()
+            .filter(|c| !c.scouted(ctx.now, 300.0))
+            .min_by(|a, b| a.pos.distance(home).total_cmp(&b.pos.distance(home)).then(a.id.cmp(&b.id)));
+        if let Some(c) = stale {
+            // stand off outside the city's arrows (scouts see far)
+            let p = c.pos + (home - c.pos).normalize_or_zero() * 10.0;
+            order_move(ctx, &[si], ctx.world.map.clamp_pos(p), false, 3.0);
+            return;
+        }
+    }
     while brain.army.scout_i < brain.army.scout_plan.len() {
         let p = brain.army.scout_plan[brain.army.scout_i];
         brain.army.scout_i += 1;
@@ -1344,9 +1487,31 @@ pub fn scout(ctx: &mut Ctx, brain: &mut AiBrain) {
     }
 }
 
+/// Home units that chased raiders into enemy land come back before the enemy's
+/// towers and army pick them off one by one (waves and raids are exempt).
+fn leash(ctx: &mut Ctx, brain: &AiBrain) {
+    let Some(r) = brain.army.rally.or_else(|| ctx.v.home(ctx.p).map(|b| b.pos)) else { return };
+    let strays: Vec<usize> = ctx
+        .v
+        .military
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let u = &ctx.v.units[i];
+            if ctx.is_busy(i) || u.domain != Domain::Land || !matches!(u.job, Job::Fight | Job::Moving) || in_any_group(brain, u.id) {
+                return false;
+            }
+            let o = ctx.owner(Map::tile_of(u.pos));
+            o != ctx.me && o != NEUTRAL && ctx.world.is_enemy(ctx.me, o)
+        })
+        .collect();
+    order_move(ctx, &strays, r, false, 6.0);
+}
+
 pub fn run(ctx: &mut Ctx, brain: &mut AiBrain, attention: bool) {
     geography(ctx, brain);
     defend(ctx, brain);
+    leash(ctx, brain);
     if attention || brain.army.wave.is_some() {
         waves(ctx, brain);
     }

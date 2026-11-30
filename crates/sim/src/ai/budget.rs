@@ -1,19 +1,25 @@
 //! Envelope budgeting. The player's stockpile is split into four banks —
-//! economy (civilians, gather buildings, market), tech (research, eras, academy,
-//! Capitol, tech buildings), growth (cities, wonders) and army (units,
-//! military buildings, defences, line upgrades) — that each receive a share of
-//! new income every think. Purchases draw from their category's bank (plus the
-//! unclaimed pool), so no category can starve the others and big goals (an era,
-//! a city) are saved for inside their own bank (`Ctx::hold`) without freezing
-//! everything else.
+//! economy (civilians, gather buildings and the cap-tech buildings, market),
+//! tech (research, eras, academy, temple), growth (cities, wonders, Capitol)
+//! and army (units, military buildings, defences, line upgrades) — that each
+//! receive a share of new income every think. Purchases draw from their
+//! category's bank (plus the unclaimed pool), so no category can starve the
+//! others and big goals (an era, a city) are saved for inside their own bank
+//! (`Ctx::hold`) without freezing everything else.
 //!
 //! Banks are claims on the real stockpile: every think they are reconciled
 //! (scaled down if spending elsewhere or rejected commands left them claiming
 //! more than exists), the unclaimed rest is distributed by the current shares,
-//! and a bank only fills up to its goal — the cost of the next item that
-//! category could not afford (`Ctx::want`). Everything else stays in the
-//! unclaimed pool that every category may draw from, so nothing is hoarded by
-//! a category that has nothing to buy.
+//! and a bank only fills up to its goal — the component-wise maximum of the
+//! items that category could not afford (`Ctx::want`). Everything else stays in
+//! the unclaimed pool that every category may draw from, so nothing is hoarded
+//! by a category that has nothing to buy.
+//!
+//! Escape hatches keep the banks from deadlocking: the era advance and the
+//! first expansion may draw on the other banks once the stockpile covers them
+//! (`Ctx::buy_from`); critical gather buildings for a resource without income
+//! may use everything, the growth bank included (`Ctx::starved`, `buy_all`) —
+//! without them a lost lumber camp plus city savings froze the last timber.
 
 use super::view::Ctx;
 use super::AiBrain;
@@ -42,10 +48,16 @@ pub struct Banks {
 const RUSH_WINDOW: f32 = 900.0;
 
 /// Is growth (a city or a wonder) being saved for?
-pub fn want_city(ctx: &Ctx) -> bool {
+pub fn want_city(ctx: &Ctx, brain: &AiBrain) -> bool {
     let p = ctx.p;
     let owned = ctx.v.cities.len() + ctx.v.city_sites.len();
-    (owned as u32) < p.mods.city_limit && ctx.v.city_sites.is_empty() && ctx.now > ctx.prm.expand_time - 60.0 && ctx.v.workers.len() >= 8
+    (owned as u32) < p.mods.city_limit
+        && ctx.v.city_sites.is_empty()
+        && ctx.now > ctx.prm.expand_time - 60.0
+        && ctx.v.workers.len() >= 8
+        // timber for the city has to come from somewhere
+        && ctx.v.count(ctx.ids.camp) > 0
+        && !super::expand::no_site(ctx, brain)
 }
 
 /// The Capitol (government seat) is unlocked but not built yet.
@@ -53,9 +65,9 @@ pub fn want_capitol(ctx: &Ctx) -> bool {
     ctx.ids.capitol.is_some_and(|c| ctx.v.count(Some(c)) == 0 && ctx.era() >= ctx.defs.building(c).era && ctx.p.mods.gov_tier >= 1)
 }
 
-fn shares(ctx: &Ctx, below_floor: bool, army_full: bool) -> [f32; CATS] {
+fn shares(ctx: &Ctx, brain: &AiBrain, below_floor: bool, army_full: bool) -> [f32; CATS] {
     let pers = ctx.prm.personality;
-    let target = ctx.tg.total_workers.max(1) as f32;
+    let target = ctx.tg.train_workers.max(1) as f32;
     let fill = ctx.v.workers.len() as f32 / target;
     let mut eco: f32 = if ctx.now < 60.0 {
         0.7
@@ -74,8 +86,33 @@ fn shares(ctx: &Ctx, below_floor: bool, army_full: bool) -> [f32; CATS] {
         Personality::Rusher => 0.31,
         _ => 0.30,
     };
+    // the next era is the strongest economic step (caps, units, buildings): while
+    // only its cost or its techs stand in the way, research gets a larger share
+    // (most of all in the first eras: later the army has to keep pace)
+    use super::research::EraGoal;
+    let early = ctx.era() < 3;
+    let boost = match (super::research::era_goal(ctx, brain), rush || !early) {
+        (EraGoal::Advance, false) => 1.9,
+        (EraGoal::Techs, false) => 1.45,
+        (EraGoal::Advance, true) => 1.4,
+        (EraGoal::Techs, true) => 1.15,
+        (EraGoal::None, _) => 1.0,
+    };
+    // weaker difficulties do not plan that far ahead
+    let boost = if ctx.prm.difficulty >= crate::setup::Difficulty::Moderate { boost } else { 1.0 + (boost - 1.0) * 0.3 };
+    // an arms race: an enemy army seen to be clearly stronger than ours calls
+    // for more soldiers and less research (Moderate and up keep count)
+    let outgunned = if ctx.prm.difficulty >= crate::setup::Difficulty::Moderate {
+        let enemy = brain.mem.strongest_army();
+        let ours = ctx.v.land_power.max(20.0);
+        (enemy / ours).clamp(1.0, 2.5)
+    } else {
+        1.0
+    };
+    let boost = if outgunned > 1.3 { 1.0 } else { boost };
+    tech *= boost;
     let mut grow: f32 = 0.0;
-    if want_city(ctx) {
+    if want_city(ctx, brain) {
         let first = ctx.v.cities.len() < 2;
         grow += match (pers == Personality::Expansionist, first) {
             (true, true) => 0.45,
@@ -85,23 +122,34 @@ fn shares(ctx: &Ctx, below_floor: bool, army_full: bool) -> [f32; CATS] {
         };
     }
     if ctx.prm.wonders && ctx.era() >= 1 {
-        grow += if want_city(ctx) { 0.08 } else { 0.22 };
+        grow += if want_city(ctx, brain) { 0.08 } else { 0.22 };
     }
     if want_capitol(ctx) {
         grow += 0.12;
     }
+    // the army's share grows with the eras (from the Iron Era on armies decide games)
+    let later = (ctx.era() as f32 - 1.0).clamp(0.0, 3.0) * 0.025;
     let mut mil: f32 = match pers {
-        Personality::Rusher if rush => 0.30,
-        Personality::Rusher => 0.24,
-        Personality::Builder => 0.18,
-        _ => 0.22,
-    };
+        Personality::Rusher if rush => 0.32,
+        Personality::Rusher => 0.27,
+        Personality::Builder => 0.21,
+        _ => 0.24,
+    } + later;
     mil *= ctx.prm.army_mult;
+    if outgunned > 1.1 {
+        mil *= outgunned.min(2.2);
+        if outgunned > 1.3 {
+            eco *= 0.75;
+        }
+    }
     if army_full && !ctx.threatened {
         mil *= 0.5;
     }
     if ctx.now < 120.0 && pers != Personality::Rusher {
         mil *= 0.3;
+    }
+    if boost > 1.0 && !below_floor && !rush && early {
+        mil *= 0.75;
     }
     if below_floor {
         mil = mil.max(0.42);
@@ -111,15 +159,20 @@ fn shares(ctx: &Ctx, below_floor: bool, army_full: bool) -> [f32; CATS] {
         eco *= 0.5;
         tech *= 0.5;
         grow *= 0.5;
+        let s = eco + tech + grow + mil;
+        return [eco / s, tech / s, grow / s, mil / s];
     }
-    let s = eco + tech + grow + mil;
-    [eco / s, tech / s, grow / s, mil / s]
+    // in peace the economy's share is absolute (workers below their target pay
+    // for themselves within minutes); the other categories split the rest
+    let s = (tech + grow + mil).max(1e-3);
+    let k = (1.0 - eco) / s;
+    [eco, tech * k, grow * k, mil * k]
 }
 
 /// Reconcile the banks with the stockpile and hand out new income.
 pub fn refill(ctx: &mut Ctx, brain: &mut AiBrain, below_floor: bool, army_full: bool) {
     let res = ctx.p.res;
-    let sh = shares(ctx, below_floor, army_full);
+    let sh = shares(ctx, brain, below_floor, army_full);
     // a bank only fills up to its next purchase; the rest stays in the shared pool
     let cap = brain.banks.goal;
     let mut banks = brain.banks.b;
@@ -202,11 +255,14 @@ impl<'a> Ctx<'a> {
         super::view::affords(&self.funds(cat), cost)
     }
 
-    /// Register what a category is saving for (the first, i.e. most important, wins).
+    /// Register what a category is saving for. The bank's cap is the
+    /// component-wise maximum of everything it wants this think: a worker
+    /// (food) and a scholar (food, timber) both get their resources saved,
+    /// while purchases still go in priority order.
     pub fn want(&mut self, cat: Cat, cost: Res) {
         let g = &mut self.goal[cat as usize];
-        if g.is_zero() {
-            *g = cost.max0();
+        for r in Resource::ALL {
+            g[r] = g[r].max(cost[r].max(0.0));
         }
     }
 
@@ -218,6 +274,22 @@ impl<'a> Ctx<'a> {
     /// Everything but the growth bank (emergencies).
     pub fn can_buy_any(&self, cost: &Res) -> bool {
         super::view::affords(&(self.avail - self.bank[Cat::Grow as usize]), cost)
+    }
+
+    /// A cost the economy must pay to recover: one of its resources has (almost)
+    /// no income, so savings for it elsewhere would never complete anyway.
+    pub fn starved(&self, cost: &Res) -> bool {
+        Resource::ALL.iter().any(|&r| cost[r] > 0.0 && self.p.income_rate[r] < 5.0)
+    }
+
+    /// Everything, the growth bank included (recovery from a starved economy).
+    pub fn can_buy_all(&self, cost: &Res) -> bool {
+        super::view::affords(&self.avail, cost)
+    }
+
+    /// Recovery purchase: may take from every bank.
+    pub fn buy_all(&mut self, cat: Cat, cost: Res) {
+        self.pay(cat, cost, &[Cat::Mil, Cat::Eco, Cat::Tech, Cat::Grow]);
     }
 
     /// Pay from a category: its bank first, then the pool, then the banks in `also`.
@@ -241,6 +313,11 @@ impl<'a> Ctx<'a> {
             }
         }
         self.avail -= cost;
+    }
+
+    /// Pay from a category's bank, the pool, then the given banks.
+    pub fn buy_from(&mut self, cat: Cat, cost: Res, also: &[Cat]) {
+        self.pay(cat, cost, also);
     }
 
     /// Pay from a category's bank and the shared pool.

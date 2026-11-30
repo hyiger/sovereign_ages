@@ -46,6 +46,8 @@ struct Wish {
     builders: usize,
     /// Needed for workers to work: may borrow from other banks.
     critical: bool,
+    /// May borrow from the other banks (but growth) even without idle workers.
+    anybank: bool,
 }
 
 /// Worker-usable gather slots per resource (docks only take boats).
@@ -115,8 +117,9 @@ pub fn bcat(ctx: &Ctx, bt: BuildingTypeId) -> Cat {
     if Some(bt) == ids.dock {
         return Cat::Eco;
     }
+    // the cap-tech buildings are economy: they must not eat the research savings
     if [ids.granary, ids.mill, ids.foundry].contains(&Some(bt)) {
-        return Cat::Tech;
+        return Cat::Eco;
     }
     match bd.category {
         C::Economy | C::City => Cat::Eco,
@@ -163,6 +166,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
         r_max: 18,
         builders,
         critical: false,
+        anybank: false,
     };
     let workers = ctx.v.workers.len();
 
@@ -191,6 +195,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
                     r_max: 10,
                     builders: 1,
                     critical: true,
+                    anybank: false,
                 });
             }
         }
@@ -207,7 +212,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
         }
         // try every city in turn (nearest-to-home first)
         for &ci in &ctx.v.cities {
-            out.push(Wish { bt, prio, anchor: ctx.v.blds[ci].pos, kind, r_max: 18, builders: 1, critical: true });
+            out.push(Wish { bt, prio, anchor: ctx.v.blds[ci].pos, kind, r_max: 18, builders: 1, critical: true, anybank: false });
         }
     };
     deposit_wish(ids.camp, Resource::Timber, SiteKind::Camp, 9.3, &mut out);
@@ -220,7 +225,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
     if let Some(a) = ids.academy {
         let n = ctx.v.count(Some(a));
         if n == 0 && workers >= 6 {
-            out.push(Wish { critical: true, ..generic(a, 8.8, 2) });
+            out.push(Wish { critical: true, anybank: true, ..generic(a, 8.8, 2) });
         } else if n == 1 && ((era >= 2 && ctx.tg.scholars >= 8) || (era >= 1 && ctx.prm.difficulty >= crate::setup::Difficulty::Hard && workers >= 18)) {
             // a second academy doubles track research throughput
             out.push(generic(a, 4.5, 2));
@@ -236,7 +241,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
             // across water the dock is the way to every enemy (and to new land)
             let prio = if island { 9.1 } else { 6.0 };
             for &ci in &ctx.v.cities {
-                out.push(Wish { bt: dock, prio, anchor: ctx.v.blds[ci].pos, kind: SiteKind::Dock(!island), r_max: 22, builders: 1, critical: island });
+                out.push(Wish { bt: dock, prio, anchor: ctx.v.blds[ci].pos, kind: SiteKind::Dock(!island), r_max: 22, builders: 1, critical: island, anybank: false });
             }
         }
     }
@@ -244,7 +249,11 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
     let early_mil = if rusher { 90.0 } else { 200.0 };
     if let Some(b) = ids.barracks {
         if !has(Some(b)) && (now > early_mil || ctx.threatened) && workers >= 7 {
-            out.push(generic(b, if rusher || ctx.threatened { 9.0 } else { 7.5 }, 2));
+            // right after the first gather buildings and the academy: an army
+            // that cannot be trained cannot defend or grow
+            // (the army's bank is small this early: it may borrow)
+            let planner = ctx.prm.difficulty >= crate::setup::Difficulty::Moderate;
+            out.push(Wish { anybank: planner, ..generic(b, if rusher || ctx.threatened { 9.0 } else { 8.65 }, 2) });
         }
     }
     if let Some(r) = ids.range {
@@ -254,8 +263,10 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
     }
     // a surplus to trade (or gold to spend) makes the market urgent
     let res = ctx.p.res;
-    let surplus = res.food.max(res.timber).max(res.ore) > 400.0 || res.gold > 400.0;
-    let market_prio = if surplus { 8.7 } else { 7.6 };
+    // gold to spend or a surplus to trade makes the market urgent: timber is
+    // short all through the early eras and the market turns gold into it
+    let surplus = res.food.max(res.timber).max(res.ore) > 400.0 || res.gold > 220.0;
+    let market_prio = if surplus { 8.9 } else { 7.6 };
     for (bt, min_era, prio) in [(ids.market, 1u8, market_prio), (ids.stable, 1, 5.5), (ids.workshop, 1, 5.2)] {
         let Some(bt) = bt else { continue };
         if era >= min_era.max(ctx.defs.building(bt).era) && !has(Some(bt)) {
@@ -285,8 +296,9 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
             out.push(generic(bt, prio, 2));
         }
     }
-    // lines the army wants that we cannot train yet
-    for &(line, w) in &brain.army.ideal {
+    // lines the army wants that we cannot train yet (once the army matters)
+    let army_time = now > early_mil || ctx.threatened || era >= 1;
+    for &(line, w) in brain.army.ideal.iter().filter(|_| army_time) {
         if w < 0.08 {
             continue;
         }
@@ -327,7 +339,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
                 .any(|b| (Some(b.bt) == ids.tower || Some(b.bt) == ids.fort) && b.pos.distance(c.pos) < 13.0);
             if !guarded && (ctx.v.cities.len() > 1 || ctx.threatened || era >= 2) {
                 let anchor = toward_enemy(ctx, brain, c.pos, 8.0);
-                out.push(Wish { bt: tower, prio: if is_capital { 3.8 } else { 5.8 }, anchor, kind: SiteKind::Guard, r_max: 6, builders: 1, critical: false });
+                out.push(Wish { bt: tower, prio: if is_capital { 3.8 } else { 5.8 }, anchor, kind: SiteKind::Guard, r_max: 6, builders: 1, critical: false, anybank: false });
                 break;
             }
         }
@@ -351,7 +363,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
             }
             if let Some((_, coast)) = best {
                 let anchor = home_pos + (coast - home_pos) * 0.75;
-                out.push(Wish { bt: tower, prio: 7.5, anchor, kind: SiteKind::Guard, r_max: 7, builders: 1, critical: brain.army.needs_water });
+                out.push(Wish { bt: tower, prio: 7.5, anchor, kind: SiteKind::Guard, r_max: 7, builders: 1, critical: brain.army.needs_water, anybank: false });
             }
         }
         // push borders toward the nearest ore vein / oil seep outside our land
@@ -368,7 +380,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
                 .min_by(|a, b| Map::center(a.1).distance(a.0).total_cmp(&Map::center(b.1).distance(b.0)))
             {
                 let anchor = c + (Map::center(t) - c) * 0.8;
-                out.push(Wish { bt: tower, prio: 7.0, anchor, kind: SiteKind::Guard, r_max: 7, builders: 1, critical: false });
+                out.push(Wish { bt: tower, prio: 7.0, anchor, kind: SiteKind::Guard, r_max: 7, builders: 1, critical: false, anybank: false });
             }
         }
     }
@@ -380,7 +392,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
             });
             if let Some(f) = frontier {
                 let anchor = toward_enemy(ctx, brain, f, 10.0);
-                out.push(Wish { bt: fort, prio: 3.2, anchor, kind: SiteKind::Guard, r_max: 8, builders: 2, critical: false });
+                out.push(Wish { bt: fort, prio: 3.2, anchor, kind: SiteKind::Guard, r_max: 8, builders: 2, critical: false, anybank: false });
             }
         }
     }
@@ -402,7 +414,7 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
                     c(a).total_cmp(&c(b)).then(a.cmp(b))
                 });
             if let Some(w) = pick {
-                out.push(Wish { bt: w, prio: if ctx.prm.wonders { 4.2 } else { 2.5 }, anchor: home_pos, kind: SiteKind::Generic, r_max: 20, builders: 4, critical: false });
+                out.push(Wish { bt: w, prio: if ctx.prm.wonders { 4.2 } else { 2.5 }, anchor: home_pos, kind: SiteKind::Generic, r_max: 20, builders: 4, critical: false, anybank: false });
             }
         }
     }
@@ -440,12 +452,23 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
             continue;
         }
         let idle = ctx.v.workers.iter().any(|&i| ctx.v.units[i].job == Job::Idle);
-        if !(ctx.can_buy(cat, &cost) || (w.critical && idle && ctx.can_buy_any(&cost))) {
+        // a gather building for a resource with no income may use every bank:
+        // otherwise savings for a city could wait forever for timber nobody cuts
+        let recover = w.critical && ctx.starved(&cost) && ctx.can_buy_all(&cost);
+        if !(ctx.can_buy(cat, &cost) || ((w.anybank || (w.critical && idle)) && ctx.can_buy_any(&cost)) || recover) {
             // save this category's bank for it rather than buying lesser buildings
             // (growth projects — Capitol, wonders — always save: nothing else uses that bank)
             if w.prio >= 5.0 || cat == Cat::Grow {
                 saving.push(cat as usize);
                 ctx.want(cat, cost);
+                // the first land production building: units (ships) must not eat its savings
+                let land_prod = [ctx.ids.barracks, ctx.ids.range, ctx.ids.stable].iter().any(|b| ctx.v.count(*b) > 0);
+                if cat == Cat::Mil && !land_prod && Some(w.bt) == ctx.ids.barracks && !ctx.threatened {
+                    let h = &mut ctx.hold[Cat::Mil as usize];
+                    for r in Resource::ALL {
+                        h[r] = h[r].max(cost[r]);
+                    }
+                }
             }
             continue;
         }
@@ -485,8 +508,10 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
         ctx.push(Command::Build { units, building: w.bt, origin, queue: false });
         if ctx.can_buy(cat, &real_cost) {
             ctx.buy(cat, real_cost);
-        } else {
+        } else if ctx.can_buy_any(&real_cost) {
             ctx.buy_any(cat, real_cost);
+        } else {
+            ctx.buy_all(cat, real_cost);
         }
         ctx.planned.push((origin, fp));
         started += 1;

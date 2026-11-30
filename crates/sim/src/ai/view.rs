@@ -196,6 +196,9 @@ pub struct View {
     pub foes: Vec<Foe>,
     pub mil_pop: u32,
     pub mil_power: f32,
+    /// Population and power of the land army (no ships or aircraft).
+    pub land_pop: u32,
+    pub land_power: f32,
 }
 
 /// Combat power of a unit type: sqrt(hp × dps), so N units add up linearly.
@@ -213,12 +216,22 @@ pub fn type_power(defs: &Defs, world: &World, owner: PlayerId, ut: UnitTypeId) -
 }
 
 fn building_power(defs: &Defs, world: &World, e: &Entity, bt: BuildingTypeId) -> f32 {
+    let garrison = e.building.as_ref().map_or(0, |b| b.garrison.len());
+    structure_power(defs, world, e.owner, bt, e.hp, garrison)
+}
+
+/// Combat power of an armed building on the unit scale (`type_power`). A
+/// building fights to the end while it kills attackers one by one, so its
+/// square-law strength is about sqrt(2 × effective hp × dps); a city only has to
+/// be brought down to the capture threshold (75 % of its hp), hence 1.5. Armor
+/// counts in full: attackers' blows are reduced by it.
+pub fn structure_power(defs: &Defs, world: &World, owner: PlayerId, bt: BuildingTypeId, hp: f32, garrison: usize) -> f32 {
     let bd = defs.building(bt);
     let Some(a) = bd.attack.as_ref() else { return 0.0 };
-    let garrison = e.building.as_ref().map_or(0, |b| b.garrison.len());
     let volley = (1 + garrison).min(5) as f32;
-    let dps = world.building_type_stat(defs, e.owner, bt, BuildingStat::Damage) / a.cooldown.max(0.1) * volley;
-    (e.hp.max(1.0) * dps).sqrt() * 0.6
+    let dps = world.building_type_stat(defs, owner, bt, BuildingStat::Damage) / a.cooldown.max(0.1) * volley;
+    let armor = world.building_type_stat(defs, owner, bt, BuildingStat::Armor).clamp(0.0, 0.9);
+    (1.5 * hp.max(1.0) / (1.0 - armor) * dps).sqrt()
 }
 
 impl View {
@@ -294,6 +307,10 @@ impl View {
                             v.military.push(idx);
                             v.mil_pop += ud.pop as u32;
                             v.mil_power += power;
+                            if ud.domain == Domain::Land {
+                                v.land_pop += ud.pop as u32;
+                                v.land_power += power;
+                            }
                         }
                         _ => {}
                     }

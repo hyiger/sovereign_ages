@@ -3,12 +3,16 @@
 //!   cargo run --release -p sovereign-sim --example autoplay -- [--players 4] [--minutes 30]
 //!       [--seed 1] [--map continental] [--size medium] [--difficulty hard] [--games 1] [--quiet]
 //!       [--difficulties hard,easy] [--personalities balanced,rusher] [--detail] [--profile-ai] [--every 300]
+//!       [--humans 0]
 //!
 //! `--difficulties` / `--personalities` set players one by one (comma-separated,
 //! repeating the last entry); without them every player gets `--difficulty` and
 //! personalities cycle through all five. `--detail` prints building counts with
 //! each report. `--profile-ai` additionally times every AI think on a cloned
 //! brain (results discarded) and reports the average cost per AI per tick.
+//! `--humans 0,2` makes those slots passive humans that never issue a command
+//! (the "human-like opponent check": when is a do-nothing player first attacked
+//! and eliminated?).
 //! The end of each game prints a milestone table per player.
 
 use sovereign_sim::ai;
@@ -35,6 +39,7 @@ fn main() {
     let mut detail = false;
     let mut profile = false;
     let mut every = 300.0f32;
+    let mut humans: Vec<usize> = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -45,6 +50,7 @@ fn main() {
             "--quiet" => quiet = true,
             "--detail" => detail = true,
             "--profile-ai" => profile = true,
+            "--humans" => humans = it.next().unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect(),
             "--every" => every = it.next().and_then(|v| v.parse().ok()).unwrap_or(300.0),
             "--map" => map = parse(&MapKind::ALL, &it.next().unwrap_or_default()).unwrap_or(map),
             "--size" => size = parse(&MapSize::ALL, &it.next().unwrap_or_default()).unwrap_or(size),
@@ -69,14 +75,14 @@ fn main() {
                 nation: None,
                 team: i as u8,
                 color: PLAYER_COLORS[i % 8],
-                controller: Controller::Ai {
+                controller: if humans.contains(&i) { Controller::Human } else { Controller::Ai {
                     difficulty: difficulties.get(i).or(difficulties.last()).copied().unwrap_or(difficulty),
                     personality: personalities
                         .get(i)
                         .or(personalities.last())
                         .copied()
                         .unwrap_or(Personality::ALL[i % Personality::ALL.len()]),
-                },
+                } },
                 ..Default::default()
             })
             .collect();
@@ -89,6 +95,7 @@ fn main() {
         let mut ai_secs = 0.0f64;
         let mut ai_worst = 0.0f64;
         let mut last_report = 0.0f32;
+        let mut ev = EventLog::new(players);
         for _ in 0..ticks {
             if profile {
                 for b in game.ai.iter().flatten() {
@@ -106,7 +113,9 @@ fn main() {
             let ts = Instant::now();
             game.step();
             worst_ms = worst_ms.max(ts.elapsed().as_secs_f64() * 1000.0);
-            let _ = game.world.drain_events();
+            let events = game.world.drain_events();
+            ev.deaths(&game.world, &events);
+            ev.record(game.world.time, events);
             if !quiet && game.world.time - last_report >= every {
                 last_report = game.world.time;
                 report(&defs, &game, false, detail);
@@ -140,6 +149,10 @@ fn main() {
         }
         report(&defs, &game, true, detail);
         milestones(&game);
+        ev.print();
+        if detail {
+            ev.print_research(&defs);
+        }
         match &game.world.outcome {
             Some(o) => {
                 println!("   outcome: team {:?} wins by {} at {:.0}s", o.winning_team, o.reason, o.time);
@@ -267,6 +280,90 @@ fn report(defs: &Defs, game: &Game, full: bool, detail: bool) {
                 s.cities_captured,
                 s.techs_researched,
                 s.gathered.total()
+            );
+        }
+    }
+}
+
+/// Per-player event summary: first time attacked, elimination, rejected commands.
+struct EventLog {
+    first_attacked: Vec<Option<f32>>,
+    eliminated: Vec<Option<f32>>,
+    rejected: Vec<Vec<(String, u32)>>,
+    /// (minute, tech index) per player; era advances as u16::MAX - era.
+    research: Vec<Vec<(f32, u16)>>,
+    /// Units lost per player: [in own land, neutral land, enemy land].
+    lost_where: Vec<[u32; 3]>,
+}
+
+impl EventLog {
+    fn new(n: usize) -> Self {
+        EventLog { first_attacked: vec![None; n], eliminated: vec![None; n], rejected: vec![Vec::new(); n], research: vec![Vec::new(); n], lost_where: vec![[0; 3]; n] }
+    }
+
+    fn record(&mut self, t: f32, events: Vec<GameEvent>) {
+        for e in events {
+            match e {
+                GameEvent::UnderAttack { player, .. } => {
+                    let s = &mut self.first_attacked[player as usize];
+                    if s.is_none() {
+                        *s = Some(t);
+                    }
+                }
+                GameEvent::PlayerEliminated { player } => self.eliminated[player as usize] = Some(t),
+                GameEvent::ResearchComplete { player, tech } => self.research[player as usize].push((t / 60.0, tech.0)),
+                GameEvent::EraAdvanced { player, era } => self.research[player as usize].push((t / 60.0, u16::MAX - era as u16)),
+                GameEvent::CommandRejected { player, error } => {
+                    let k = format!("{error:?}");
+                    let k = k.split('(').next().unwrap_or("").to_string() + if let CommandError::BadPlacement(s) | CommandError::NotAvailable(s) = &error { format!("({s})") } else { String::new() }.as_str();
+                    let list = &mut self.rejected[player as usize];
+                    match list.iter_mut().find(|x| x.0 == k) {
+                        Some(x) => x.1 += 1,
+                        None => list.push((k, 1)),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn deaths(&mut self, w: &World, events: &[GameEvent]) {
+        for e in events {
+            if let GameEvent::Died { owner, pos, was_building: false, .. } = e {
+                let Some(slot) = self.lost_where.get_mut(*owner as usize) else { continue };
+                let o = sovereign_sim::systems::territory::owner_at_pos(w, *pos);
+                slot[if o == *owner { 0 } else if o == NEUTRAL { 1 } else { 2 }] += 1;
+            }
+        }
+    }
+
+    fn print_research(&self, defs: &Defs) {
+        for (i, list) in self.research.iter().enumerate() {
+            let items: Vec<String> = list
+                .iter()
+                .map(|(t, k)| {
+                    let name = if *k > u16::MAX - 10 { format!("ERA{}", u16::MAX - k) } else { defs.techs[*k as usize].id.clone() };
+                    format!("{t:.1}:{name}")
+                })
+                .collect();
+            println!("   P{i} research: {}", items.join(" "));
+        }
+    }
+
+    fn print(&self) {
+        for (i, ((a, e), r)) in self.first_attacked.iter().zip(&self.eliminated).zip(&self.rejected).enumerate() {
+            let mut r = r.clone();
+            r.sort_by(|a, b| b.1.cmp(&a.1));
+            let rs: Vec<String> = r.iter().take(6).map(|(k, n)| format!("{k}x{n}")).collect();
+            let l = self.lost_where[i];
+            println!(
+                "   P{i} first attacked {} eliminated {} units lost home/neutral/enemy {}/{}/{} rejected [{}]",
+                fmt_t(*a),
+                fmt_t(*e),
+                l[0],
+                l[1],
+                l[2],
+                rs.join(", ")
             );
         }
     }

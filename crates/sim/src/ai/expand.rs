@@ -164,6 +164,11 @@ fn search(ctx: &Ctx, brain: &AiBrain) -> Option<IVec2> {
     cands.into_iter().take(5).map(|(_, o)| o).find(|o| production::can_place(ctx.defs, ctx.world, ctx.me, city, *o).is_ok())
 }
 
+/// The last site search found nothing (and is still fresh): don't save for a city.
+pub fn no_site(ctx: &Ctx, brain: &AiBrain) -> bool {
+    brain.expand.site.is_none() && brain.expand.site_time > 0.0 && ctx.now - brain.expand.site_time <= 30.0
+}
+
 impl super::view::Foe {
     pub fn kind_is_building(&self) -> bool {
         matches!(self.kind, EntityKind::Building(_))
@@ -197,14 +202,8 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
     if ctx.now - brain.expand.placed_at < 20.0 {
         return;
     }
-    let cost = ctx.world.building_cost(ctx.defs, ctx.me, city);
-    let ok = ctx.can_buy(Cat::Grow, &cost) || (homeless && ctx.can_buy_any(&cost));
-    if !ok {
-        // the growth bank is saving for it; wonders wait
-        ctx.hold[Cat::Grow as usize] = cost;
-        ctx.want(Cat::Grow, cost);
-        return;
-    }
+    // find (or re-validate) a site before saving for it: on crowded maps there
+    // may be none, and savings for a city nobody can found would lock up timber
     let now = ctx.now;
     brain.expand.bad.retain(|(_, t)| *t > now);
     let stale = now - brain.expand.site_time > 30.0;
@@ -216,13 +215,30 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
             let s = search(ctx, brain);
             brain.expand.site = s;
             brain.expand.site_time = now;
+            if s.is_none() {
+                brain.stats.site_failures += 1;
+            }
             s
         }
     };
-    let Some(origin) = site else {
-        brain.stats.site_failures += 1;
+    let Some(origin) = site else { return };
+    let cost = ctx.world.building_cost(ctx.defs, ctx.me, city);
+    // the first expansion is worth as much as an era: once the stockpile covers
+    // it, it may draw on every bank (the army's only in peace)
+    let mut others = vec![Cat::Eco, Cat::Tech];
+    if !ctx.threatened {
+        others.push(Cat::Mil);
+    }
+    let first = ctx.v.cities.len() == 1 && ctx.prm.difficulty >= crate::setup::Difficulty::Moderate;
+    let pooled = others.iter().fold(ctx.bank[Cat::Grow as usize] + ctx.free, |a, c| a + ctx.bank[*c as usize]);
+    let own = ctx.can_buy(Cat::Grow, &cost);
+    let ok = own || (homeless && ctx.can_buy_any(&cost)) || (first && super::view::affords(&pooled, &cost));
+    if !ok {
+        // the growth bank is saving for it; wonders wait
+        ctx.hold[Cat::Grow as usize] = cost;
+        ctx.want(Cat::Grow, cost);
         return;
-    };
+    }
     let fp = ctx.defs.building(city).footprint;
     let center = Map::footprint_center(origin, fp);
     let units = pick_builders(ctx, center, ctx.prm.city_builders);
@@ -230,10 +246,12 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
         return;
     }
     ctx.push(Command::Build { units, building: city, origin, queue: false });
-    if ctx.can_buy(Cat::Grow, &cost) {
+    if own {
         ctx.buy(Cat::Grow, cost);
-    } else {
+    } else if homeless {
         ctx.buy_any(Cat::Grow, cost);
+    } else {
+        ctx.buy_from(Cat::Grow, cost, &others);
     }
     ctx.planned.push((origin, fp));
     brain.expand.placed_at = now;

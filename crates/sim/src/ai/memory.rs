@@ -19,6 +19,26 @@ pub struct KnownCity {
     pub seen: f32,
     /// hp fraction when last seen.
     pub hp: f32,
+    /// Game time our own units last saw it (−1: only known from a scouting report).
+    #[serde(default = "never")]
+    pub eyes: f32,
+    /// Enemy fighter power seen within 15 tiles of it at that time.
+    #[serde(default)]
+    pub guards: f32,
+    /// Armed buildings (the city itself included) within 14 tiles at that time.
+    #[serde(default)]
+    pub forts: f32,
+}
+
+fn never() -> f32 {
+    -1.0
+}
+
+impl KnownCity {
+    /// Seen with our own eyes within the last `secs` seconds.
+    pub fn scouted(&self, now: f32, secs: f32) -> bool {
+        self.eyes >= 0.0 && now - self.eyes <= secs
+    }
 }
 
 /// An enemy fighter seen recently.
@@ -87,14 +107,27 @@ impl Memory {
                 EntityKind::Building(bt) if defs.building(bt).is_city => {
                     let e = world.entities.get(f.id);
                     let hp = e.map_or(1.0, |e| (e.hp / world.max_hp(defs, e).max(1.0)).clamp(0.0, 1.0));
+                    let guards: f32 = ctx.v.foes.iter().filter(|g| g.fighter && g.pos.distance(f.pos) < 15.0).map(|g| g.power).sum();
+                    let forts: f32 = ctx
+                        .v
+                        .foes
+                        .iter()
+                        .filter(|g| g.kind_is_building() && g.power > 0.0 && g.pos.distance(f.pos) < 14.0)
+                        .map(|g| g.power)
+                        .sum();
                     match self.cities.iter_mut().find(|c| c.id == f.id) {
                         Some(c) => {
                             c.owner = f.owner;
                             c.pos = f.pos;
                             c.seen = ctx.now;
                             c.hp = hp;
+                            c.eyes = ctx.now;
+                            c.guards = guards;
+                            c.forts = forts;
                         }
-                        None => self.cities.push(KnownCity { id: f.id, owner: f.owner, pos: f.pos, seen: ctx.now, hp }),
+                        None => {
+                            self.cities.push(KnownCity { id: f.id, owner: f.owner, pos: f.pos, seen: ctx.now, hp, eyes: ctx.now, guards, forts })
+                        }
                     }
                 }
                 _ => {}
@@ -149,7 +182,7 @@ impl Memory {
                 });
                 if let Some(e) = target {
                     let hp = (e.hp / world.max_hp(defs, e).max(1.0)).clamp(0.0, 1.0);
-                    self.cities.push(KnownCity { id: e.id, owner: e.owner, pos: e.pos, seen: ctx.now, hp });
+                    self.cities.push(KnownCity { id: e.id, owner: e.owner, pos: e.pos, seen: ctx.now, hp, eyes: -1.0, guards: 0.0, forts: 0.0 });
                 }
             }
         }
@@ -162,6 +195,17 @@ impl Memory {
     /// Remembered land army power of one enemy.
     pub fn army_power(&self, owner: PlayerId) -> f32 {
         self.units.iter().filter(|u| u.owner == owner && u.land).map(|u| u.power).sum()
+    }
+
+    /// Remembered land army power of the strongest enemy.
+    pub fn strongest_army(&self) -> f32 {
+        let mut per = [0.0f32; crate::ids::MAX_PLAYERS];
+        for u in self.units.iter().filter(|u| u.land) {
+            if let Some(p) = per.get_mut(u.owner as usize) {
+                *p += u.power;
+            }
+        }
+        per.iter().copied().fold(0.0, f32::max)
     }
 
     /// Remember the defence a wave met at a city.
