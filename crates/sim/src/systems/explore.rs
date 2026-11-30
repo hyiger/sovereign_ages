@@ -1,38 +1,63 @@
-//! Exploration: where a unit with `Order::Explore` heads next. The order's state
-//! machine lives in `behavior` (`do_explore`); this module answers "which tile
-//! now?" and, once nothing is left, "where is home?".
+//! Exploration: where a unit with `Order::Explore` heads next, and the way it walks
+//! there. The order's state machine lives in `behavior` (`do_explore`); this module
+//! answers "which tile now, and by which way?" and, once nothing is left, "where is
+//! home, and by which way?".
 //!
 //! Public API:
-//! * `pick(defs, world, unit, heading, budget) -> Pick` — one search from the unit:
-//!   `Target(tile)` (an unexplored tile it can reach), `Done { home }` (nothing it can
-//!   reach is unexplored; `home` is where to return, `None` = stay put) or
-//!   `Deferred` (this tick's search budget is spent; ask again next tick).
+//! * `pick(defs, world, unit, request, budget) -> Pick` — one search from the unit:
+//!   `Target { tile, route }` (an unexplored tile it can reach, and the waypoints to
+//!   walk), `Done { home, route, complete }` (nothing left it should go to; `home` is
+//!   where to return, `None` = stay put; `route` the way there when the search reached
+//!   it, `None` = let movement find a way, e.g. by ferry; `complete` = false when
+//!   unexplored land it could reach is left because it is guarded or the unit failed
+//!   to get there) or `Deferred` (this tick's search budget is spent; ask again next
+//!   tick). `Request::home_only` skips the frontier and only plans the way home.
 //! * `Budget` — the per-tick search budget shared by every explorer: a search starts
-//!   only while fewer than `TICK_NODES` tiles have been expanded in the tick (the
-//!   first search of a tick always runs, and a started search always completes).
+//!   only while less than `TICK_NODES` of work has been done in the tick (the first
+//!   search of a tick always runs, and a started search always completes). It also
+//!   caches, per player and tick, the known dangers and the player's explorers.
 //! * `roll(seed, unit, picks) -> f32` — the deterministic random number in [0, 1) of
 //!   a unit's `picks`-th choice (match seed, unit id, counter; no shared RNG state).
 //! * `threats(defs, world, player) -> Vec<Threat>` — dangers the player knows of:
-//!   armed enemy buildings and cities seen or remembered (`Fog::threats`), and enemy
-//!   military units in sight, each with its reach (attack range + `DANGER_MARGIN`).
+//!   armed enemy buildings and cities seen or remembered (`Fog::threats`; `fixed`),
+//!   and enemy military units in sight, each with its reach (attack range +
+//!   `DANGER_MARGIN`).
+//! * `yields(defs, world, unit, target, budget)` — whether another explorer of the
+//!   owner claims the unit's target (see claims below): leave it and pick another.
+//! * `known_threat_count(world, player)` / `route_endangered(defs, world, unit)` — the number
+//!   of remembered threats (cheap, to notice new ones) and whether the rest of the
+//!   unit's path crosses the zone of a remembered enemy threat.
 //!
-//! The search is a Dijkstra (Dial's bucket queue, step cost 2 straight / 3 diagonal,
-//! no corner cutting, tiles inside a known danger zone cost `DANGER_COST`×) over the
-//! tiles the unit can stand on in its own domain (the rules of `pathfind::passable`
-//! without auto-embarking: land units over land, fords and bridges; ships over
-//! water; aircraft anywhere), from the unit's tile (a land unit afloat starts from
-//! the nearest land). It runs through explored land and on
-//! into the unexplored, and stops `EXTRA_SIGHTS` sight radii (at least `MIN_EXTRA`
-//! tiles) of path beyond the first unexplored tile it meets, or after
-//! `MAX_CANDIDATES` candidates. Candidates are the unexplored tiles reached on a
-//! `LATTICE`-tile lattice (plus the nearest unexplored tile, so small pockets are
-//! not missed). When no unexplored tile is reached the search has covered every
-//! tile the unit can reach: exploring is done.
+//! The search is a Dijkstra (Dial's bucket queue; step cost 5 straight / 7 diagonal
+//! times the mean terrain cost of the two tiles, as `pathfind`; no corner cutting;
+//! tiles inside a known danger zone cost `DANGER_COST`× more) over the tiles the unit
+//! can stand on in its own domain (the rules of `pathfind::passable` without
+//! auto-embarking: land units over land, fords and bridges; ships over water;
+//! aircraft anywhere), from the unit's tile (a land unit afloat starts from the
+//! nearest land). It runs through explored land and on into the unexplored, and stops
+//! `EXTRA_SIGHTS` sight radii (at least `MIN_EXTRA` tiles) of path beyond the first
+//! candidate it meets, or after `MAX_CANDIDATES` candidates. Candidates are the
+//! unexplored tiles reached on a `LATTICE`-tile lattice (plus the first one met, so
+//! small pockets are not missed), except tiles
+//! * claimed by another explorer of the same player: within `CLAIM_SIGHTS` of its
+//!   sight radius from the target it is heading to, when it is nearer to the tile
+//!   (straight line) than this unit — the rest is left to it;
+//! * within a sight radius of a target this unit failed to reach (`Request::avoid`);
+//! * guarded: the best path to them goes through the zone of a known enemy building
+//!   (a tower, fort or city) and out again, or they lie inside one farther than
+//!   `SEE_FRACTION` of a sight radius from the last tile of the path outside it (from
+//!   which the unit would see them).
+//!
+//! When no candidate is reached the search has covered every tile the unit can
+//! reach: exploring is done (`complete` unless guarded or failed tiles were skipped;
+//! tiles left to other explorers count as done).
 //!
 //! Each candidate is scored (all factors multiply):
-//! * information gain: the share of the tiles (within the map) of a disc of the
-//!   unit's sight radius around it that are still unexplored, squared (deep, wholly
-//!   unknown areas win; strips along the map edge count as much as open country);
+//! * information gain, mildly: `1 − GAIN_WEIGHT + GAIN_WEIGHT × g`, `g` the share of
+//!   the tiles (within the map) of a disc of the unit's sight radius around it that are
+//!   still unexplored (strips along the map edge count as much as open country). A
+//!   strong preference for wholly unknown areas left small pockets behind, which later
+//!   cost long walks back over explored land;
 //! * path distance: `1 / (1 + d / (DIST_SIGHTS × sight))` (closer wins);
 //! * known land on the way: `1 / (1 + k / (KNOWN_SIGHTS × sight))`, `k` the part of
 //!   the path over explored tiles beyond the unit's own sight radius (walking over
@@ -41,7 +66,7 @@
 //!   known land): `0.2 + 0.8 × ((1 + cos)/2)^1.5` of the turn;
 //! * other explorers of the same player: × (1 − 0.9 e^{−(r/2s)²}) per target they
 //!   are heading to, `r` its distance (scouts fan out instead of following);
-//! * danger: × `DANGER_FACTOR` inside a known danger zone;
+//! * danger: × `DANGER_FACTOR` inside the zone of an enemy army in sight;
 //! * territory: where the path leaves explored land in an enemy's territory,
 //!   × 0.5 for units that suffer attrition there, × 0.8 for others.
 //!
@@ -50,16 +75,23 @@
 //! score^`DRAW_POWER` using `roll`, so explorers wander instead of sweeping in a
 //! fixed pattern while still making good choices.
 //!
+//! The route is the search's own path to the chosen tile (it goes around known
+//! danger zones), string-pulled into waypoints along clear, passable corridors that
+//! do not cut into a danger zone the path avoided; a target inside a building's zone
+//! is approached only to the last tile outside it. Movement follows the waypoints
+//! (`movement::set_route`), so far targets never depend on an A* search budget.
+//!
 //! Home (when done): the reachable tile nearest to the center of the owner's
 //! constructed city with the shortest path; a land unit whose owner can embark
 //! and whose cities are all across water heads for the nearest city by straight
-//! distance (movement ferries it); otherwise the nearest reachable tile of the
-//! owner's territory; otherwise nowhere (stay put).
+//! distance (movement ferries it; no route); otherwise the nearest reachable tile of
+//! the owner's territory; otherwise nowhere (stay put).
 //!
-//! Determinism: the search is a pure function of the world and the unit; scratch
-//! buffers are thread-local and generation-stamped. Searches run sequentially in
-//! slot order inside `behavior::update`, so picks of explorers in the same tick see
-//! each other's targets.
+//! Determinism: the search is a pure function of the world, the unit and the request;
+//! scratch buffers are thread-local and generation-stamped. Searches run sequentially
+//! in slot order inside `behavior::update`, so picks of explorers in the same tick see
+//! each other's targets; the per-tick caches are built from state the behavior pass
+//! does not change (fog, enemy positions) or read live (other explorers' targets).
 
 use crate::defs::{Defs, Domain, UnitStat};
 use crate::entity::{Entity, Order};
@@ -70,10 +102,11 @@ use crate::world::World;
 use glam::{IVec2, Vec2};
 use std::cell::RefCell;
 
-/// A search starts only while all explorer searches of the tick have expanded fewer
-/// tiles than this (the first always runs, so a map-wide search still completes).
+/// A search starts only while this tick's explorer searches have done less work than
+/// this (tiles settled plus scoring work; the first always runs, so a map-wide search
+/// still completes).
 pub const TICK_NODES: usize = 30_000;
-/// The search stops this many sight radii of path beyond the first unexplored tile.
+/// The search stops this many sight radii of path beyond the first candidate.
 pub const EXTRA_SIGHTS: f32 = 3.0;
 /// ... and never less than this many tiles beyond it.
 pub const MIN_EXTRA: f32 = 32.0;
@@ -94,38 +127,81 @@ pub const DIST_SIGHTS: f32 = 4.0;
 pub const KNOWN_SIGHTS: f32 = 0.5;
 /// Extra tiles of safety around a threat's attack range.
 pub const DANGER_MARGIN: f32 = 4.0;
-/// Score factor of a candidate inside a danger zone.
+/// Score factor of a candidate inside the zone of an enemy army in sight.
 pub const DANGER_FACTOR: f32 = 0.02;
-/// Step-cost multiplier inside a danger zone.
-pub const DANGER_COST: u32 = 4;
+/// Step-cost multiplier inside a danger zone (crossing one is worth a long detour).
+pub const DANGER_COST: u32 = 32;
+/// Tiles within this many of another explorer's sight radii from its target are its
+/// own when it is nearer to them.
+pub const CLAIM_SIGHTS: f32 = 1.5;
+/// A tile inside a building's danger zone is a candidate only within this fraction of
+/// a sight radius from the last tile of the path outside the zone (seen from there).
+pub const SEE_FRACTION: f32 = 0.85;
+/// Failed targets remembered per explore order (`Request::avoid`).
+pub const MAX_AVOID: usize = 6;
+/// Weight of the information gain in a candidate's score (`1 − w + w × gain`): a mild
+/// preference only. Weighting it strongly (the gain squared) sent explorers to the
+/// deepest unknown first and left small pockets behind that later cost long walks back
+/// over explored land: measured on 8 land map kinds × 4 seeds, one scout finished 11 %
+/// later and walked 9 points more of its way over land explored before.
+pub const GAIN_WEIGHT: f32 = 0.1;
 /// Spacing (tiles) of the fog samples that estimate a candidate's information gain.
 const GAIN_STEP: i32 = 2;
 /// How far around a city its home tile may be (ships stop at the nearest water).
 const HOME_RADIUS: i32 = 12;
-const ORTHO: u32 = 2;
-const DIAG: u32 = 3;
+/// Step costs (straight, diagonal ≈ 5√2) per unit of terrain cost.
+const ORTHO: u32 = 5;
+const DIAG: u32 = 7;
 /// Bucket count of the circular bucket queue (> the largest step cost).
-const BUCKETS: usize = 16;
+const BUCKETS: usize = 1024;
+/// Cell size (tiles) of the grids that look up danger zones and claims.
+const CELL: i32 = 16;
+/// Route smoothing looks at most this many path tiles ahead of the current anchor.
+const SMOOTH_LOOKAHEAD: usize = 64;
 const DIRS: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+/// The two straight neighbors (indices into `DIRS`) a diagonal step (`DIRS[4..]`) passes.
+const CORNERS: [(usize, usize); 4] = [(0, 2), (0, 3), (1, 2), (1, 3)];
+/// Zone flags of a tile: inside the zone of an enemy army in sight / of a building.
+const ARMY: u8 = 1;
+const FIXED: u8 = 2;
+const NONE: u32 = u32::MAX;
+
+/// What `pick` should look for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Request<'a> {
+    /// The direction the unit was going (unit vector), if any.
+    pub heading: Option<Vec2>,
+    /// Targets the unit failed to reach: candidates within a sight radius are skipped.
+    pub avoid: &'a [IVec2],
+    /// Only plan the way home (`Pick::Done`).
+    pub home_only: bool,
+}
 
 /// Result of `pick`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
-    /// Head for this unexplored tile.
-    Target(IVec2),
-    /// Nothing the unit can reach is unexplored; return to `home` (None: stay put).
-    Done { home: Option<IVec2> },
+    /// Head for this unexplored tile along `route` (waypoints; empty when the unit
+    /// already stands where it sees the tile from).
+    Target { tile: IVec2, route: Vec<Vec2> },
+    /// Nothing left to explore for this unit; return to `home` (None: stay put) along
+    /// `route` (None: no route found by the search, let movement find a way).
+    /// `complete`: nothing the unit could reach is left unexplored except tiles
+    /// other explorers are heading to.
+    Done { home: Option<IVec2>, route: Option<Vec<Vec2>>, complete: bool },
     /// The tick's search budget is spent: ask again next tick.
     Deferred,
 }
 
-/// Per-tick search budget (see `TICK_NODES`).
-#[derive(Clone, Debug, Default)]
+/// Per-tick search budget (see `TICK_NODES`) and per-player caches.
+#[derive(Default)]
 pub struct Budget {
-    /// Tiles expanded by this tick's searches.
+    /// Work done by this tick's searches (tiles settled plus scoring work).
     pub spent: usize,
     /// Searches run this tick.
     pub searches: usize,
+    /// Per player: the known danger zones and the units exploring (built on first use).
+    zones: Vec<Option<Zones>>,
+    explorers: Vec<Option<Vec<EntityId>>>,
 }
 
 impl Budget {
@@ -136,13 +212,44 @@ impl Budget {
     pub fn allows(&self) -> bool {
         self.searches == 0 || self.spent < TICK_NODES
     }
+    /// The player's known danger zones this tick (built on first use).
+    fn ensure_zones(&mut self, defs: &Defs, world: &World, player: PlayerId) {
+        let p = player as usize;
+        if self.zones.len() <= p {
+            self.zones.resize_with(p + 1, || None);
+        }
+        if self.zones[p].is_none() {
+            let zones = Zones::new(world.map.w as i32, world.map.h as i32, &threats(defs, world, player));
+            self.spent += zones.grid.items.len() * 4;
+            self.zones[p] = Some(zones);
+        }
+    }
+    /// The player's units with an explore order this tick (listed on first use; their
+    /// targets are read live).
+    fn ensure_explorers(&mut self, world: &World, player: PlayerId) {
+        let p = player as usize;
+        if self.explorers.len() <= p {
+            self.explorers.resize_with(p + 1, || None);
+        }
+        if self.explorers[p].is_none() {
+            let v = world
+                .entities
+                .iter()
+                .filter(|e| e.owner == player && e.on_map() && matches!(e.unit.as_ref().map(|u| &u.order), Some(Order::Explore { .. })))
+                .map(|e| e.id)
+                .collect();
+            self.explorers[p] = Some(v);
+        }
+    }
 }
 
-/// A known danger: keep candidates out of the disc (`pos`, `radius`).
+/// A known danger: keep out of the disc (`pos`, `radius`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Threat {
     pub pos: Vec2,
     pub radius: f32,
+    /// A building (tower, fort, city; it stays where it is), else an army in sight.
+    pub fixed: bool,
 }
 
 /// splitmix64 finalizer.
@@ -159,27 +266,33 @@ pub fn roll(seed: u64, unit: EntityId, picks: u16) -> f32 {
     (h >> 40) as f32 / (1u64 << 24) as f32
 }
 
-/// Dangers `player` knows of (see the module docs).
-pub fn threats(defs: &Defs, world: &World, player: PlayerId) -> Vec<Threat> {
+/// Remembered enemy buildings of `player` as (center, zone radius).
+fn fixed_zones(defs: &Defs, world: &World, player: PlayerId) -> Vec<(Vec2, f32)> {
     let mut out = Vec::new();
-    if (player as usize) >= world.players.len() {
-        return out;
-    }
     if world.fog.reveal_all {
         for e in world.entities.iter() {
             if !e.dead && e.owner != NEUTRAL && world.is_enemy(player, e.owner) && fog::is_threat_building(defs, e) {
                 if let Some(t) = fog::threat_of(defs, world, e) {
-                    out.push(Threat { pos: t.pos, radius: t.range + t.half + DANGER_MARGIN });
+                    out.push((t.pos, t.range + t.half + DANGER_MARGIN));
                 }
             }
         }
     } else {
         for t in world.fog.threats(player) {
             if (t.owner as usize) < world.players.len() && world.is_enemy(player, t.owner) {
-                out.push(Threat { pos: t.pos, radius: t.range + t.half + DANGER_MARGIN });
+                out.push((t.pos, t.range + t.half + DANGER_MARGIN));
             }
         }
     }
+    out
+}
+
+/// Dangers `player` knows of (see the module docs).
+pub fn threats(defs: &Defs, world: &World, player: PlayerId) -> Vec<Threat> {
+    if (player as usize) >= world.players.len() {
+        return Vec::new();
+    }
+    let mut out: Vec<Threat> = fixed_zones(defs, world, player).into_iter().map(|(pos, radius)| Threat { pos, radius, fixed: true }).collect();
     for e in world.entities.iter() {
         let Some(ut) = e.unit_type() else { continue };
         if e.owner == NEUTRAL || !e.on_map() || !world.is_enemy(player, e.owner) {
@@ -189,25 +302,193 @@ pub fn threats(defs: &Defs, world: &World, player: PlayerId) -> Vec<Threat> {
         if !ud.class.is_military() || ud.attack.is_none() || !fog::is_entity_visible(defs, world, player, e) {
             continue;
         }
-        out.push(Threat { pos: e.pos, radius: combat::attack_range(defs, world, e) + ud.radius + DANGER_MARGIN });
+        out.push(Threat { pos: e.pos, radius: combat::attack_range(defs, world, e) + ud.radius + DANGER_MARGIN, fixed: false });
     }
     out
 }
 
+/// Number of enemy buildings `player` remembers (grows when a new one is seen).
+pub fn known_threat_count(world: &World, player: PlayerId) -> usize {
+    world.fog.threats(player).len()
+}
+
+/// Does the rest of the unit's path cross the zone of an enemy building its owner
+/// remembers (one it does not already stand in)? Sampled like the routes are built.
+pub fn route_endangered(defs: &Defs, world: &World, unit: EntityId) -> bool {
+    let Some(e) = world.entities.get(unit) else { return false };
+    let Some(u) = e.unit.as_ref() else { return false };
+    let zones: Vec<(Vec2, f32)> = fixed_zones(defs, world, e.owner).into_iter().filter(|(p, r)| e.pos.distance(*p) > *r).collect();
+    if zones.is_empty() {
+        return false;
+    }
+    let inside = |q: Vec2| {
+        let c = Map::center(Map::tile_of(q));
+        zones.iter().any(|(p, r)| c.distance_squared(*p) <= r * r)
+    };
+    let mut a = e.pos;
+    for &b in u.path.iter().skip(u.path_idx) {
+        if segment_any(a, b, inside) {
+            return true;
+        }
+        a = b;
+    }
+    false
+}
+
+/// Does `f` hold at any sample (every half tile) of the segment a→b?
+fn segment_any(a: Vec2, b: Vec2, mut f: impl FnMut(Vec2) -> bool) -> bool {
+    let n = ((b - a).length() * 2.0).ceil().max(1.0) as i32;
+    (0..=n).any(|k| f(a + (b - a) * (k as f32 / n as f32)))
+}
+
+/// Discs bucketed by the `CELL`-tile cells they overlap (each cell lists the discs
+/// that may contain a point of it), in a compact row layout.
+#[derive(Default)]
+struct DiscGrid {
+    cw: i32,
+    ch: i32,
+    /// Cell `c` lists `items[heads[c]..heads[c + 1]]`.
+    heads: Vec<u32>,
+    items: Vec<u32>,
+}
+
+impl DiscGrid {
+    fn new(w: i32, h: i32, discs: impl Iterator<Item = (Vec2, f32)> + Clone) -> DiscGrid {
+        let cw = ((w + CELL - 1) / CELL).max(1);
+        let ch = ((h + CELL - 1) / CELL).max(1);
+        let range = |p: Vec2, r: f32| {
+            let lo = ((p - Vec2::splat(r + 1.0)) / CELL as f32).floor();
+            let hi = ((p + Vec2::splat(r + 1.0)) / CELL as f32).floor();
+            ((lo.x as i32).clamp(0, cw - 1), (hi.x as i32).clamp(0, cw - 1), (lo.y as i32).clamp(0, ch - 1), (hi.y as i32).clamp(0, ch - 1))
+        };
+        let mut heads = vec![0u32; (cw * ch) as usize + 1];
+        for (p, r) in discs.clone() {
+            let (x0, x1, y0, y1) = range(p, r);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    heads[(y * cw + x) as usize + 1] += 1;
+                }
+            }
+        }
+        for c in 0..(cw * ch) as usize {
+            heads[c + 1] += heads[c];
+        }
+        let mut fill = heads.clone();
+        let mut items = vec![0u32; *heads.last().unwrap() as usize];
+        for (k, (p, r)) in discs.enumerate() {
+            let (x0, x1, y0, y1) = range(p, r);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let c = (y * cw + x) as usize;
+                    items[fill[c] as usize] = k as u32;
+                    fill[c] += 1;
+                }
+            }
+        }
+        DiscGrid { cw, ch, heads, items }
+    }
+    /// Indices of the discs that may contain `p` (a point within the map).
+    #[inline]
+    fn near(&self, p: Vec2) -> &[u32] {
+        if self.items.is_empty() {
+            return &[];
+        }
+        // `as` truncates toward zero, which is floor for the map's non-negative coordinates
+        let cx = ((p.x.max(0.0) as i32) / CELL).min(self.cw - 1);
+        let cy = ((p.y.max(0.0) as i32) / CELL).min(self.ch - 1);
+        let c = (cy * self.cw + cx) as usize;
+        &self.items[self.heads[c] as usize..self.heads[c + 1] as usize]
+    }
+}
+
+/// Known danger zones, looked up per tile.
+#[derive(Default)]
+struct Zones {
+    /// (center, radius², flag)
+    discs: Vec<(Vec2, f32, u8)>,
+    grid: DiscGrid,
+}
+
+impl Zones {
+    fn new(w: i32, h: i32, threats: &[Threat]) -> Zones {
+        let discs: Vec<(Vec2, f32, u8)> = threats.iter().map(|t| (t.pos, t.radius.max(0.0).powi(2), if t.fixed { FIXED } else { ARMY })).collect();
+        let grid = DiscGrid::new(w, h, threats.iter().map(|t| (t.pos, t.radius.max(0.0))));
+        Zones { discs, grid }
+    }
+    fn is_empty(&self) -> bool {
+        self.discs.is_empty()
+    }
+    /// Zone flags at a point (a tile's center: the tile is inside when it is).
+    #[inline]
+    fn at(&self, p: Vec2) -> u8 {
+        let mut f = 0;
+        for &k in self.grid.near(p) {
+            let (q, r2, flag) = self.discs[k as usize];
+            if p.distance_squared(q) <= r2 {
+                f |= flag;
+                if f == ARMY | FIXED {
+                    break;
+                }
+            }
+        }
+        f
+    }
+}
+
 /// Per-tile search state (one record per tile keeps a search's memory traffic local).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Node {
-    /// `== gen`: `dist`/`entry`/`known` hold this search's values.
-    seen: u32,
-    /// `== gen`: settled.
-    closed: u32,
-    /// `== gen`: inside a known danger zone.
-    danger: u32,
+    /// `== gen`: the tile was touched by this search (every other field is current;
+    /// `dist` is `u32::MAX` until a path reaches it).
+    stamp: u32,
     dist: u32,
-    /// Last explored tile on the best path to the tile (u32::MAX: none yet).
+    /// Previous tile on the best path (`NONE` at the start).
+    parent: u32,
+    /// Last explored tile on the best path (`NONE`: none yet).
     entry: u32,
-    /// Path cost spent on explored tiles on the best path to the tile.
+    /// Path cost (without the danger surcharge) spent on explored tiles.
     known: u32,
+    /// Last tile of the best path outside every building's zone (`NONE`: none yet).
+    safe: u32,
+    /// Terrain cost of standing on the tile in eighths (0: the unit cannot stand there).
+    cost: u16,
+    /// Zone flags (`ARMY`, `FIXED`) of the tile.
+    zone: u8,
+    /// `CLOSED` (settled), `CROSSED` (the best path went into a building's zone from
+    /// outside and out again).
+    flags: u8,
+}
+
+const CLOSED: u8 = 1;
+const CROSSED: u8 = 2;
+
+impl Node {
+    #[inline]
+    fn closed(&self, gen: u32) -> bool {
+        self.stamp == gen && self.flags & CLOSED != 0
+    }
+}
+
+impl Default for Node {
+    fn default() -> Node {
+        Node { stamp: 0, dist: u32::MAX, parent: NONE, entry: NONE, known: 0, safe: NONE, cost: 0, zone: 0, flags: 0 }
+    }
+}
+
+/// Bring a tile into this search (once): its terrain cost in eighths (returned; 0:
+/// impassable) and zone flags, no path yet.
+#[inline]
+fn touch(s: &mut Scratch, map: &Map, domain: Domain, zones: &Zones, i: usize) -> u16 {
+    let gen = s.gen;
+    let nd = &mut s.n[i];
+    if nd.stamp != gen {
+        let w = map.w as i32;
+        let t = IVec2::new(i as i32 % w, i as i32 / w);
+        let cost = cost_of(map, domain, t.x, t.y).map_or(0, |c| ((c * 8.0 + 0.5) as u16).max(1));
+        let zone = if cost > 0 && !zones.is_empty() { zones.at(Map::center(t)) } else { 0 };
+        *nd = Node { stamp: gen, cost, zone, ..Node::default() };
+    }
+    nd.cost
 }
 
 /// Reusable per-thread search buffers (generation-stamped, so no clearing).
@@ -247,20 +528,11 @@ struct Cand {
     entry: u32,
 }
 
-/// `pathfind::passable(map, domain, false, (x, y))` without the step cost: in
-/// bounds, no building; land units on land-passable terrain (no auto-embark),
-/// ships on water, aircraft anywhere.
+/// Terrain cost of entering/standing on a tile for the search (`pathfind::tile_cost`
+/// without auto-embarking), or None when the unit cannot stand there.
 #[inline]
-fn can_enter(map: &Map, domain: Domain, x: i32, y: i32) -> bool {
-    if !map.in_bounds(x, y) {
-        return false;
-    }
-    let i = map.idx(x, y);
-    match domain {
-        Domain::Air => true,
-        Domain::Water => map.occupied[i] == 0 && map.tiles[i].terrain.is_water(),
-        Domain::Land => map.occupied[i] == 0 && map.tiles[i].terrain.land_passable(),
-    }
+fn cost_of(map: &Map, domain: Domain, x: i32, y: i32) -> Option<f32> {
+    pathfind::tile_cost(map, domain, false, x, y)
 }
 
 #[inline]
@@ -276,52 +548,112 @@ fn suffers_attrition(defs: &Defs, e: &Entity) -> bool {
     })
 }
 
-/// One explore decision for `unit` (see the module docs). `heading`: the direction
-/// it was going (unit vector), if any.
-pub fn pick(defs: &Defs, world: &World, unit: EntityId, heading: Option<Vec2>, budget: &mut Budget) -> Pick {
-    let Some(e) = world.entities.get(unit).filter(|e| e.on_map()) else { return Pick::Done { home: None } };
+#[inline]
+fn sight_of(defs: &Defs, world: &World, e: &Entity) -> f32 {
+    world.unit_stat(defs, e, UnitStat::Sight).clamp(4.0, 24.0)
+}
+
+/// One explore decision for `unit` (see the module docs).
+pub fn pick(defs: &Defs, world: &World, unit: EntityId, req: &Request, budget: &mut Budget) -> Pick {
+    let Some(e) = world.entities.get(unit).filter(|e| e.on_map()) else { return Pick::Done { home: None, route: None, complete: true } };
     if !budget.allows() {
         return Pick::Deferred;
     }
-    let (pick, expanded) = search(defs, world, e, heading);
-    budget.spent += expanded;
+    budget.ensure_zones(defs, world, e.owner);
+    budget.ensure_explorers(world, e.owner);
+    let zones = budget.zones[e.owner as usize].as_ref().expect("ensured");
+    let explorers = budget.explorers[e.owner as usize].as_deref().expect("ensured");
+    let (pick, work) = search(defs, world, e, req, zones, explorers);
+    budget.spent += work;
     budget.searches += 1;
     pick
 }
 
-fn search(defs: &Defs, world: &World, e: &Entity, heading: Option<Vec2>) -> (Pick, usize) {
+/// Should `unit` leave its target `target` to another explorer of its owner heading
+/// near it (within that one's claim radius, see the module docs) that is nearer to it?
+pub fn yields(defs: &Defs, world: &World, unit: EntityId, target: IVec2, budget: &mut Budget) -> bool {
+    let Some(e) = world.entities.get(unit) else { return false };
+    budget.ensure_explorers(world, e.owner);
+    let explorers = budget.explorers[e.owner as usize].as_deref().unwrap_or(&[]);
+    budget.spent += explorers.len() / 16;
+    let p = Map::center(target);
+    let mine = p.distance_squared(e.pos);
+    explorers.iter().filter(|&&id| id != unit).any(|&id| {
+        let Some(o) = world.entities.get(id).filter(|o| o.on_map()) else { return false };
+        match o.unit.as_ref().map(|u| &u.order) {
+            Some(Order::Explore { target: Some(t), returning: false, .. }) => {
+                let claim = CLAIM_SIGHTS * sight_of(defs, world, o);
+                p.distance_squared(Map::center(*t)) <= claim * claim && p.distance_squared(o.pos) < mine
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Another explorer of the same player and its target.
+struct Other {
+    target: Vec2,
+    pos: Vec2,
+    claim: f32,
+}
+
+fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, explorers: &[EntityId]) -> (Pick, usize) {
     let map = &world.map;
     let (w, h) = (map.w as i32, map.h as i32);
     if w == 0 || h == 0 {
-        return (Pick::Done { home: None }, 0);
+        return (Pick::Done { home: None, route: None, complete: true }, 0);
     }
     let owner = e.owner;
     let domain = domain_of(defs, e);
-    let passable = |x: i32, y: i32| can_enter(map, domain, x, y);
     let here = Map::tile_of(e.pos);
-    let start = if passable(here.x, here.y) {
+    let start = if cost_of(map, domain, here.x, here.y).is_some() {
         here
     } else {
         // e.g. a land unit afloat on a transport: start from the nearest land
         match pathfind::nearest_passable(map, domain, false, e.pos, 32, None) {
             Some(t) => t,
-            None => return (Pick::Done { home: None }, 0),
+            None => return (Pick::Done { home: None, route: None, complete: true }, 0),
         }
     };
     let vis: Option<&[u8]> = if world.fog.reveal_all { None } else { world.fog.vis.get(owner as usize).map(|v| v.as_slice()) };
-    let Some(vis) = vis else {
-        // the whole map is in view (or no fog for this owner): nothing to explore
+    let (Some(vis), false) = (vis, req.home_only) else {
+        // the whole map is in view (or no fog for this owner), or only the way home
+        // is asked for: settle everything the unit can reach and pick its home
         return SCRATCH.with(|cell| {
             let mut s = cell.borrow_mut();
             let s = &mut *s;
-            let expanded = flood(map, s, start, passable, |_| false, &[], &mut |_, _, _| Flow::Go);
-            (Pick::Done { home: home(defs, world, e, s) }, expanded)
+            let work = flood(map, domain, s, start, |_| true, zones, &mut |_, _| Flow::Go);
+            let (home, route) = home_route(defs, world, e, s, start, zones);
+            (Pick::Done { home, route, complete: true }, work)
         });
     };
     let unexplored = |i: usize| vis[i] == fog::UNEXPLORED;
-    let sight = world.unit_stat(defs, e, UnitStat::Sight).clamp(4.0, 24.0);
+    let sight = sight_of(defs, world, e);
     let extra = ((EXTRA_SIGHTS * sight).max(MIN_EXTRA) * ORTHO as f32) as u32;
-    let threats = threats(defs, world, owner);
+    // the targets of the owner's other explorers (live: picks earlier in this tick count)
+    let others: Vec<Other> = explorers
+        .iter()
+        .filter(|&&id| id != e.id)
+        .filter_map(|&id| {
+            let o = world.entities.get(id).filter(|o| o.on_map())?;
+            match o.unit.as_ref().map(|u| &u.order) {
+                Some(Order::Explore { target: Some(t), returning: false, .. }) => {
+                    Some(Other { target: Map::center(*t), pos: o.pos, claim: CLAIM_SIGHTS * sight_of(defs, world, o) })
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let claims = DiscGrid::new(w, h, others.iter().map(|o| (o.target, o.claim)));
+    let claimed = |p: Vec2| {
+        let mine = p.distance_squared(e.pos);
+        claims.near(p).iter().any(|&k| {
+            let o = &others[k as usize];
+            p.distance_squared(o.target) <= o.claim * o.claim && p.distance_squared(o.pos) < mine
+        })
+    };
+    let avoided = |p: Vec2| req.avoid.iter().any(|a| Map::center(*a).distance_squared(p) <= sight * sight);
+    let see2 = (SEE_FRACTION * sight).powi(2);
 
     SCRATCH.with(|cell| {
         let mut s = cell.borrow_mut();
@@ -329,35 +661,61 @@ fn search(defs: &Defs, world: &World, e: &Entity, heading: Option<Vec2>) -> (Pic
         let mut cands: Vec<Cand> = Vec::new();
         let mut nearest: Option<Cand> = None;
         let mut limit = u32::MAX;
-        let expanded = flood(map, s, start, passable, |i| !unexplored(i), &threats, &mut |idx, d, entry| {
-            if d > limit {
+        let (mut guarded_left, mut failed_left) = (false, false);
+        let mut settled = flood(map, domain, s, start, |i| !unexplored(i), zones, &mut |s, idx| {
+            let nd = &s.n[idx as usize];
+            if nd.dist > limit {
                 return Flow::Stop;
             }
-            if unexplored(idx as usize) {
-                let c = Cand { idx, dist: d, entry };
-                if nearest.is_none() {
-                    nearest = Some(c);
-                    limit = d.saturating_add(extra);
-                }
-                let (x, y) = (idx as i32 % w, idx as i32 / w);
-                if x % LATTICE == 0 && y % LATTICE == 0 {
-                    cands.push(c);
-                    if cands.len() >= MAX_CANDIDATES {
-                        return Flow::Stop;
-                    }
+            if !unexplored(idx as usize) {
+                return Flow::Go;
+            }
+            let p = Map::center(IVec2::new(idx as i32 % w, idx as i32 / w));
+            if avoided(p) {
+                failed_left = true;
+                return Flow::Go;
+            }
+            let guarded = nd.flags & CROSSED != 0
+                || (nd.zone & FIXED != 0
+                    && (nd.safe == NONE || Map::center(IVec2::new(nd.safe as i32 % w, nd.safe as i32 / w)).distance_squared(p) > see2));
+            if guarded {
+                guarded_left = true;
+                return Flow::Go;
+            }
+            if claimed(p) {
+                return Flow::Go; // another explorer is nearer and heading there
+            }
+            let c = Cand { idx, dist: nd.dist, entry: nd.entry };
+            if nearest.is_none() {
+                nearest = Some(c);
+                limit = nd.dist.saturating_add(extra);
+            }
+            let (x, y) = (idx as i32 % w, idx as i32 / w);
+            if x % LATTICE == 0 && y % LATTICE == 0 {
+                cands.push(c);
+                if cands.len() >= MAX_CANDIDATES {
+                    return Flow::Stop;
                 }
             }
             Flow::Go
         });
         let Some(nearest) = nearest else {
-            // every tile the unit can reach has been explored
-            return (Pick::Done { home: home(defs, world, e, s) }, expanded);
+            // every tile the unit can reach is explored, left to others, guarded or failed
+            let (home, route) = home_route(defs, world, e, s, start, zones);
+            let work = settled + route.as_ref().map_or(0, |r| r.len() * 8);
+            return (Pick::Done { home, route, complete: !guarded_left && !failed_left }, work);
         };
         if !cands.iter().any(|c| c.idx == nearest.idx) {
             cands.push(nearest);
         }
-        let target = choose(defs, world, e, s, &cands, vis, sight, heading);
-        (Pick::Target(IVec2::new(target as i32 % w, target as i32 / w)), expanded)
+        settled += cands.len() * others.len() / 16;
+        let target = choose(defs, world, e, s, &cands, &others, vis, sight, req.heading);
+        // a tile inside a building's zone is only approached to the last tile outside it
+        let nd = &s.n[target as usize];
+        let goal = if nd.zone & FIXED != 0 && nd.safe != NONE { nd.safe } else { target };
+        let route = route_to(map, domain, s, zones, e.pos, start, goal);
+        settled += route.len() * 8;
+        (Pick::Target { tile: IVec2::new(target as i32 % w, target as i32 / w), route }, settled)
     })
 }
 
@@ -367,40 +725,31 @@ enum Flow {
 }
 
 /// Dijkstra over passable tiles from `start` (see the module docs). `explored(i)`
-/// tells whether tile `i` counts as explored (for `entry`); `visit(idx, dist, entry)`
+/// tells whether tile `i` counts as explored (for `entry`/`known`); `visit(scratch, idx)`
 /// is called once per settled tile in distance order and may stop the search.
 /// Returns the number of settled tiles.
 fn flood(
     map: &Map,
+    domain: Domain,
     s: &mut Scratch,
     start: IVec2,
-    passable: impl Fn(i32, i32) -> bool,
     explored: impl Fn(usize) -> bool,
-    threats: &[Threat],
-    visit: &mut dyn FnMut(u32, u32, u32) -> Flow,
+    zones: &Zones,
+    visit: &mut dyn FnMut(&Scratch, u32) -> Flow,
 ) -> usize {
     let (w, h) = (map.w as i32, map.h as i32);
     let n = (w * h) as usize;
     s.begin(n);
-    let gen = s.gen;
-    // stamp the danger zones
-    for t in threats {
-        let r = t.radius.max(0.0);
-        let c = Map::tile_of(t.pos);
-        let ri = r.ceil() as i32;
-        for y in (c.y - ri).max(0)..=(c.y + ri).min(h - 1) {
-            for x in (c.x - ri).max(0)..=(c.x + ri).min(w - 1) {
-                if Map::center(IVec2::new(x, y)).distance_squared(t.pos) <= r * r {
-                    s.n[(y * w + x) as usize].danger = gen;
-                }
-            }
-        }
-    }
+    let wi = w as isize;
+    let offs: [isize; 8] = [1, -1, wi, -wi, wi + 1, -wi + 1, wi - 1, -wi - 1]; // as DIRS
     let si = (start.y * w + start.x) as usize;
-    s.n[si].seen = gen;
-    s.n[si].dist = 0;
-    s.n[si].entry = if explored(si) { si as u32 } else { u32::MAX };
-    s.n[si].known = 0;
+    touch(s, map, domain, zones, si);
+    {
+        let nd = &mut s.n[si];
+        nd.dist = 0;
+        nd.entry = if explored(si) { si as u32 } else { NONE };
+        nd.safe = if nd.zone & FIXED == 0 { si as u32 } else { NONE };
+    }
     s.buckets[0].push(si as u32);
     let mut pending = 1usize;
     let mut cur: u32 = 0;
@@ -413,46 +762,68 @@ fn flood(
         };
         pending -= 1;
         let ci = ci as usize;
-        if s.n[ci].closed == gen || s.n[ci].dist != cur {
+        if s.n[ci].flags & CLOSED != 0 || s.n[ci].dist != cur {
             continue; // settled already, or a stale entry
         }
-        s.n[ci].closed = gen;
+        s.n[ci].flags |= CLOSED;
         settled += 1;
-        let entry = s.n[ci].entry;
-        if let Flow::Stop = visit(ci as u32, cur, entry) {
+        if let Flow::Stop = visit(s, ci as u32) {
             break;
         }
+        let c = s.n[ci];
         let (cx, cy) = (ci as i32 % w, ci as i32 / w);
-        let mut ok = [false; 8];
-        for (k, &(dx, dy)) in DIRS.iter().enumerate() {
-            ok[k] = passable(cx + dx, cy + dy);
+        let mut costs = [0u16; 8];
+        if cx > 0 && cy > 0 && cx < w - 1 && cy < h - 1 {
+            for k in 0..8 {
+                costs[k] = touch(s, map, domain, zones, (ci as isize + offs[k]) as usize);
+            }
+        } else {
+            for (k, &(dx, dy)) in DIRS.iter().enumerate() {
+                let (nx, ny) = (cx + dx, cy + dy);
+                if nx >= 0 && ny >= 0 && nx < w && ny < h {
+                    costs[k] = touch(s, map, domain, zones, (ny * w + nx) as usize);
+                }
+            }
         }
+        let ccost = c.cost.max(8) as u32;
         let here_explored = explored(ci);
-        for (k, &(dx, dy)) in DIRS.iter().enumerate() {
-            if !ok[k] {
+        for k in 0..8 {
+            let ncost = costs[k] as u32;
+            if ncost == 0 {
                 continue;
             }
-            let diag = dx != 0 && dy != 0;
+            let diag = k >= 4;
             if diag {
-                let ox = if dx > 0 { 0 } else { 1 };
-                let oy = if dy > 0 { 2 } else { 3 };
-                if !ok[ox] || !ok[oy] {
+                let (ox, oy) = CORNERS[k - 4];
+                if costs[ox] == 0 || costs[oy] == 0 {
                     continue; // no corner cutting (as pathfind)
                 }
             }
-            let ni = ((cy + dy) * w + cx + dx) as usize;
-            if s.n[ni].closed == gen {
+            let ni = (ci as isize + offs[k]) as usize;
+            if s.n[ni].flags & CLOSED != 0 {
                 continue;
             }
-            let base = if diag { DIAG } else { ORTHO };
-            let step = if s.n[ni].danger == gen { base * DANGER_COST } else { base };
-            let nd = cur + step;
-            if s.n[ni].seen != gen || nd < s.n[ni].dist {
-                s.n[ni].seen = gen;
-                s.n[ni].dist = nd;
-                s.n[ni].entry = if here_explored { ci as u32 } else { entry };
-                s.n[ni].known = s.n[ci].known + if explored(ni) { base } else { 0 };
-                s.buckets[nd as usize % BUCKETS].push(ni as u32);
+            let nz = s.n[ni].zone;
+            // straight/diagonal unit cost times the mean terrain cost (eighths), rounded
+            let base = (((if diag { DIAG } else { ORTHO }) * (ccost + ncost) + 8) / 16).max(1);
+            let step = if nz != 0 { base * DANGER_COST } else { base }.min(BUCKETS as u32 - 1);
+            let nd_ = cur + step;
+            let nd = &mut s.n[ni];
+            if nd_ < nd.dist {
+                nd.dist = nd_;
+                nd.parent = ci as u32;
+                nd.entry = if here_explored { ci as u32 } else { c.entry };
+                nd.known = c.known + if explored(ni) { base } else { 0 };
+                let crossed = if nz & FIXED == 0 {
+                    nd.safe = ni as u32;
+                    // left a building's zone it had entered from outside
+                    c.flags & CROSSED != 0 || (c.zone & FIXED != 0 && c.safe != NONE)
+                } else {
+                    nd.safe = c.safe;
+                    c.flags & CROSSED != 0
+                };
+                nd.flags = if crossed { CROSSED } else { 0 };
+                s.buckets[nd_ as usize % BUCKETS].push(ni as u32);
                 pending += 1;
             }
         }
@@ -460,12 +831,87 @@ fn flood(
     settled
 }
 
+/// The search's path from `start` to `goal` as waypoints for movement (see the module
+/// docs): string-pulled along clear corridors no costlier than the path tiles they
+/// replace, never cutting into a danger zone the path itself kept out of. `from` is
+/// the unit's position (on `start`, or afloat next to it).
+fn route_to(map: &Map, domain: Domain, s: &Scratch, zones: &Zones, from: Vec2, start: IVec2, goal: u32) -> Vec<Vec2> {
+    let w = map.w as i32;
+    let si = (start.y * w + start.x) as u32;
+    let tile = |i: u32| IVec2::new(i as i32 % w, i as i32 / w);
+    let mut tiles: Vec<u32> = Vec::new();
+    let mut c = goal;
+    while tiles.len() <= s.n.len() {
+        tiles.push(c);
+        if c == si || s.n[c as usize].parent == NONE {
+            break;
+        }
+        c = s.n[c as usize].parent;
+    }
+    tiles.reverse();
+    let mut out = Vec::new();
+    let mut anchor_pos = from;
+    if Map::tile_of(from) != start {
+        anchor_pos = Map::center(start);
+        out.push(anchor_pos);
+    }
+    let n = tiles.len();
+    if n <= 1 {
+        return out;
+    }
+    let costs: Vec<f32> = tiles.iter().map(|&i| cost_of(map, domain, tile(i).x, tile(i).y).unwrap_or(1.0)).collect();
+    let danger: Vec<bool> = tiles.iter().map(|&i| s.n[i as usize].zone != 0).collect();
+    let safe_seg = |a: Vec2, b: Vec2| zones.is_empty() || !segment_any(a, b, |q| zones.at(Map::center(Map::tile_of(q))) != 0);
+    let mut anchor = 0usize;
+    while anchor < n - 1 {
+        let last = (anchor + SMOOTH_LOOKAHEAD).min(n - 1);
+        // running max of the path costs and running "the path is in danger here"
+        let mut pmax = Vec::with_capacity(last - anchor + 1);
+        let mut pdan = Vec::with_capacity(last - anchor + 1);
+        let (mut m, mut d) = (costs[anchor], danger[anchor]);
+        for k in anchor..=last {
+            m = m.max(costs[k]);
+            d |= danger[k];
+            pmax.push(m);
+            pdan.push(d);
+        }
+        let clear = |k: usize| {
+            let b = Map::center(tile(tiles[k]));
+            pathfind::line_clear(map, domain, false, anchor_pos, b, pmax[k - anchor]) && (pdan[k - anchor] || safe_seg(anchor_pos, b))
+        };
+        let mut lo = anchor + 1; // the next path tile is always reachable
+        let mut hi = last + 1;
+        let mut step = 1;
+        while lo < last {
+            let k = (lo + step).min(last);
+            if clear(k) {
+                lo = k;
+                step *= 2;
+            } else {
+                hi = k;
+                break;
+            }
+        }
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if clear(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        anchor = lo;
+        anchor_pos = Map::center(tile(tiles[lo]));
+        out.push(anchor_pos);
+    }
+    out
+}
+
 /// Score the candidates and draw one (see the module docs). Returns a tile index.
 #[allow(clippy::too_many_arguments)]
-fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], vis: &[u8], sight: f32, heading: Option<Vec2>) -> u32 {
+fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], others: &[Other], vis: &[u8], sight: f32, heading: Option<Vec2>) -> u32 {
     let map = &world.map;
     let (w, h) = (map.w as i32, map.h as i32);
-    let gen = s.gen;
     // fog samples of a sight disc
     let r = sight.round() as i32;
     let mut offs: Vec<(i32, i32)> = Vec::new();
@@ -480,18 +926,8 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], v
         }
         y += GAIN_STEP;
     }
-    // targets of the owner's other explorers
-    let others: Vec<Vec2> = world
-        .entities
-        .iter()
-        .filter(|o| o.owner == e.owner && o.id != e.id && o.on_map())
-        .filter_map(|o| match o.unit.as_ref().map(|u| &u.order) {
-            Some(Order::Explore { target: Some(t), returning: false, .. }) => Some(Map::center(*t)),
-            _ => None,
-        })
-        .collect();
     let attrition = suffers_attrition(defs, e);
-    // every factor but the information gain (cheap), which is at most 1
+    // every factor but the information gain (cheap), whose factor is at most 1
     let mut bound: Vec<(f32, u32)> = Vec::with_capacity(cands.len());
     for c in cands {
         let (cx, cy) = (c.idx as i32 % w, c.idx as i32 / w);
@@ -505,14 +941,16 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], v
             let k = ((1.0 + hd.dot(dir)) * 0.5).clamp(0.0, 1.0);
             u *= 0.2 + 0.8 * k * k.sqrt();
         }
-        for o in &others {
-            let q = p.distance(*o) / (2.0 * sight);
-            u *= 1.0 - 0.9 * (-q * q).exp();
+        for o in others {
+            let q = p.distance(o.target) / (2.0 * sight);
+            if q < 4.0 {
+                u *= 1.0 - 0.9 * (-q * q).exp();
+            }
         }
-        if s.n[c.idx as usize].danger == gen {
+        if s.n[c.idx as usize].zone & ARMY != 0 {
             u *= DANGER_FACTOR;
         }
-        if c.entry != u32::MAX {
+        if c.entry != NONE {
             let t = IVec2::new(c.entry as i32 % w, c.entry as i32 / w);
             let o = world.territory.get(t);
             if o != NEUTRAL && (o as usize) < world.players.len() && world.is_enemy(e.owner, o) {
@@ -521,7 +959,7 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], v
         }
         bound.push((u, c.idx));
     }
-    // exact scores (× gain²) in decreasing order of the bound, until no remaining
+    // exact scores (× the gain factor) in decreasing order of the bound, until no remaining
     // candidate could reach `KEEP_FRACTION` of the best: the kept set is exactly the
     // one scoring every candidate would give
     bound.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -544,7 +982,7 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], v
         // "known land", so strips along it are worth as much as open country (left
         // for later they cost a long walk back)
         let gain = unknown as f32 / inside.max(1) as f32;
-        let u = ub * gain * gain;
+        let u = ub * (1.0 - GAIN_WEIGHT + GAIN_WEIGHT * gain);
         top = top.max(u);
         scored.push((u, idx));
     }
@@ -579,13 +1017,27 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], v
     keep.last().map_or(first, |k| k.1)
 }
 
+/// Home and the way there for a unit that finished exploring (see the module docs),
+/// using the completed search in `s` (every reachable tile settled).
+fn home_route(defs: &Defs, world: &World, e: &Entity, s: &Scratch, start: IVec2, zones: &Zones) -> (Option<IVec2>, Option<Vec<Vec2>>) {
+    let Some(t) = home(defs, world, e, s) else { return (None, None) };
+    let w = world.map.w as i32;
+    let i = (t.y * w + t.x) as usize;
+    if s.n.get(i).is_some_and(|n| n.closed(s.gen)) {
+        let route = route_to(&world.map, domain_of(defs, e), s, zones, e.pos, start, i as u32);
+        (Some(t), Some(route))
+    } else {
+        (Some(t), None)
+    }
+}
+
 /// Where a unit that finished exploring returns to (see the module docs), using
 /// the completed search in `s` (every reachable tile settled).
 fn home(defs: &Defs, world: &World, e: &Entity, s: &Scratch) -> Option<IVec2> {
     let map = &world.map;
     let (w, h) = (map.w as i32, map.h as i32);
     let gen = s.gen;
-    let reached = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && s.n[(y * w + x) as usize].closed == gen;
+    let reached = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h && s.n[(y * w + x) as usize].closed(gen);
     // own constructed cities: the reached tile nearest the center, then the shortest path
     let mut best: Option<(u32, i64, IVec2)> = None; // (path dist, center dist ×1000, tile)
     let mut cities: Vec<Vec2> = Vec::new();
@@ -624,7 +1076,7 @@ fn home(defs: &Defs, world: &World, e: &Entity, s: &Scratch) -> Option<IVec2> {
     let mut terr: Option<(u32, usize)> = None;
     let n = (w * h) as usize;
     for i in 0..n {
-        if s.n[i].closed == gen && world.territory.owner.get(i) == Some(&e.owner) {
+        if s.n[i].closed(gen) && world.territory.owner.get(i) == Some(&e.owner) {
             let d = s.n[i].dist;
             if terr.is_none_or(|(bd, bi)| (d, i) < (bd, bi)) {
                 terr = Some((d, i));
@@ -648,5 +1100,21 @@ mod tests {
         assert!((0.4..0.6).contains(&mean), "mean {mean}");
         assert_ne!(roll(5, id, 0), roll(6, id, 0));
         assert_ne!(roll(5, id, 0), roll(5, EntityId { index: 8, generation: 2 }, 0));
+    }
+
+    #[test]
+    fn disc_grid_finds_every_disc_containing_a_point() {
+        let discs = [(Vec2::new(10.0, 10.0), 5.0), (Vec2::new(40.0, 12.0), 20.0), (Vec2::new(100.0, 90.0), 3.0)];
+        let g = DiscGrid::new(128, 128, discs.iter().copied());
+        for y in 0..128 {
+            for x in 0..128 {
+                let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                for (k, (c, r)) in discs.iter().enumerate() {
+                    if p.distance(*c) <= *r {
+                        assert!(g.near(p).contains(&(k as u32)), "disc {k} missing at {p:?}");
+                    }
+                }
+            }
+        }
     }
 }

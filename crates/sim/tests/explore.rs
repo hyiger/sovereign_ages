@@ -24,13 +24,43 @@ fn explore_target(p: &Pilot, id: EntityId) -> Option<IVec2> {
 }
 
 fn finished_events(p: &Pilot, unit: EntityId) -> Vec<bool> {
+    finished_full(p, unit).into_iter().map(|(returning, _)| returning).collect()
+}
+
+/// (returning, complete) of the unit's `ExploreFinished` events.
+fn finished_full(p: &Pilot, unit: EntityId) -> Vec<(bool, bool)> {
     p.events
         .iter()
         .filter_map(|e| match e {
-            GameEvent::ExploreFinished { unit: u, returning, .. } if *u == unit => Some(*returning),
+            GameEvent::ExploreFinished { unit: u, returning, complete, .. } if *u == unit => Some((*returning, *complete)),
             _ => None,
         })
         .collect()
+}
+
+/// Mark every tile player 0 has not explored as explored, except where `keep` says.
+fn mark_explored_except(p: &mut Pilot, keep: impl Fn(IVec2) -> bool) {
+    let w = p.w().map.w as i32;
+    for i in 0..p.w().fog.vis[0].len() {
+        let t = IVec2::new(i as i32 % w, i as i32 / w);
+        if !keep(t) && p.g.world.fog.vis[0][i] == fog::UNEXPLORED {
+            p.g.world.fog.vis[0][i] = fog::EXPLORED;
+        }
+    }
+    let d = p.d();
+    fog::recompute(&d, &mut p.g.world);
+}
+
+/// An enemy (player 1) tower at a free spot near `at`, remembered by player 0 as if
+/// seen before. Returns it with its danger zone.
+fn remembered_tower(p: &mut Pilot, at: Vec2) -> (EntityId, explore::Threat) {
+    let d = p.d();
+    let o = free_site(p.w(), at, 2);
+    let tower = p.g.world.spawn_building(&d, 1, p.bt("tower"), o, true);
+    let rec = fog::threat_of(&d, p.w(), p.e(tower)).expect("a tower is a threat");
+    p.g.world.fog.threats[0].push(rec);
+    let zone = explore::threats(&d, p.w(), 0).into_iter().find(|t| t.pos == p.pos(tower)).expect("tower zone");
+    (tower, zone)
 }
 
 /// Tiles `domain` can reach from `from` without ferrying.
@@ -348,12 +378,256 @@ fn explorers_avoid_known_towers() {
     assert!(p.w().fog.threats(0).iter().any(|t| t.id == tower), "the tower is remembered");
     let zone = explore::threats(&d, p.w(), 0).into_iter().find(|t| t.pos == p.pos(tower)).expect("tower threat");
     p.cmd(Command::Explore { units: vec![s], queue: false });
+    let hp = p.e(s).hp;
     for _ in 0..(120 * d.rules.ticks_per_second) {
         for (_, t, _) in step_watch(&mut p, &[s]) {
-            assert!(Map::center(t).distance(zone.pos) > zone.radius, "target {t:?} inside the tower's reach");
+            // a target inside the zone is only looked at from its edge
+            let d = Map::center(t).distance(zone.pos);
+            assert!(d > zone.radius - explore::SEE_FRACTION * 13.0, "target {t:?} deep inside the tower's reach ({d:.1})");
+        }
+        let d = p.pos(s).distance(zone.pos);
+        assert!(d > zone.radius - 1.0, "the scout walked into the tower's zone ({d:.1} < {:.1})", zone.radius);
+    }
+    assert_eq!(p.e(s).hp, hp, "never shot at");
+}
+
+/// Review finding: danger avoidance only shaped the choice of target, while the walk
+/// itself was a plain shortest path through tower range. The walk follows the
+/// search's own route now, which goes around known danger zones.
+#[test]
+fn explorers_walk_around_remembered_towers() {
+    for seed in [51u64, 53, 55] {
+        let mut st = setup(MapKind::Continental, MapSize::Small, seed, StartResources::Standard);
+        st.attrition = false;
+        let mut p = Pilot::new(st);
+        let d = p.d();
+        let s = scout(&p);
+        let cpos = p.pos(p.capital());
+        let mut zones = Vec::new();
+        for k in 0..5 {
+            let a = k as f32 * std::f32::consts::TAU / 5.0 + 0.3;
+            let at = cpos + Vec2::new(a.cos(), a.sin()) * 22.0;
+            let o = Map::tile_of(at);
+            let m = &p.w().map;
+            if (0..2).all(|dy| (0..2).all(|dx| m.land_walkable(o.x + dx, o.y + dy))) {
+                zones.push(remembered_tower(&mut p, at).1);
+            }
+        }
+        assert!(zones.len() >= 2, "seed {seed}: towers placed");
+        let hp = p.e(s).hp;
+        p.cmd(Command::Explore { units: vec![s], queue: false });
+        for _ in 0..(180 * d.rules.ticks_per_second) {
+            p.step();
+            let pos = p.pos(s);
+            for z in &zones {
+                assert!(pos.distance(z.pos) > z.radius - 1.0, "seed {seed}: inside a remembered tower's zone at {pos:?} ({:.1} < {:.1})", pos.distance(z.pos), z.radius);
+            }
+        }
+        assert_eq!(p.e(s).hp, hp, "seed {seed}: the scout was shot at");
+    }
+}
+
+/// Review finding: when only tiles inside a known tower's zone were left, the scout
+/// walked into its range and lost a third of its hp. It now looks at them from outside
+/// the zone; tiles it cannot see from there are guarded: it reports that it explored
+/// all it safely can and goes home.
+#[test]
+fn pockets_inside_a_tower_zone_are_seen_from_outside_or_left_alone() {
+    // (unit, the pocket: within this many tiles of the tower, on its far side only,
+    // explored from outside the zone)
+    for (unit, r_pocket, far_side, seen) in [("scout", 12.0, true, true), ("raider", 5.0, false, false)] {
+        let mut st = setup(MapKind::Continental, MapSize::Small, 28, StartResources::Standard);
+        st.attrition = false;
+        let mut p = Pilot::new(st);
+        let d = p.d();
+        let cpos = p.pos(p.capital());
+        let dir = if cpos.x < 80.0 { 1.0 } else { -1.0 };
+        let s = p.g.world.spawn_unit(&d, 0, p.unit_type(unit), walkable_near(p.w(), cpos + Vec2::new(4.0 * dir, 3.0)));
+        let at = walkable_near(p.w(), cpos + Vec2::new(30.0 * dir, 0.0));
+        let (tower, zone) = remembered_tower(&mut p, at);
+        let tpos = p.pos(tower);
+        let pocket = |t: IVec2| {
+            let c = Map::center(t);
+            c.distance(tpos) < r_pocket && (!far_side || (c.x - tpos.x) * dir > 3.0)
+        };
+        mark_explored_except(&mut p, pocket);
+        let hp = p.e(s).hp;
+        p.clear_events();
+        p.cmd(Command::Explore { units: vec![s], queue: false });
+        let range = zone.radius - explore::DANGER_MARGIN;
+        let mut closest = f32::MAX;
+        assert!(
+            p.run_until(180.0, |p| {
+                closest = closest.min(p.pos(s).distance(tpos));
+                p.e(s).u().order == Order::Idle
+            }),
+            "{unit}: finished and went home"
+        );
+        assert!(closest > range + 1.0, "{unit}: came within {closest:.1} tiles of the tower (range {range:.1})");
+        assert_eq!(p.e(s).hp, hp, "{unit}: shot at");
+        let ev = finished_full(&p, s);
+        assert_eq!(ev.len(), 1, "{unit}: {ev:?}");
+        let w = p.w().map.w as i32;
+        let left = (0..p.w().fog.vis[0].len())
+            .filter(|&i| p.w().fog.vis[0][i] == fog::UNEXPLORED && pathfind::passable(&p.w().map, Domain::Land, false, IVec2::new(i as i32 % w, i as i32 / w)))
+            .count();
+        if seen {
+            assert_eq!(left, 0, "{unit}: the pocket was looked at from outside");
+            assert!(ev[0].1, "{unit}: complete");
+        } else {
+            assert!(left > 0, "{unit}: some of the pocket is out of its sight from outside the zone");
+            assert!(!ev[0].1, "{unit}: the guarded pocket is reported as not explored: {ev:?}");
         }
     }
-    assert!(p.alive(s));
+}
+
+/// Review finding: a far target the explore search reached but A* (30 000-node limit)
+/// could not left the scout stuck in place, after which it reported "finished" with
+/// reachable land left and stayed stranded far from home. Huge Peninsula, seed 1: the
+/// spot and pocket the review found.
+#[test]
+fn far_pockets_do_not_depend_on_the_path_search_budget() {
+    let mut p = game(MapKind::Peninsula, MapSize::Huge, 1);
+    let s = scout(&p);
+    let from = Vec2::new(38.5, 143.5);
+    let pocket = IVec2::new(37, 31);
+    let map = &p.w().map;
+    let r = pathfind::find_path_ex(map, Domain::Land, from, Map::center(pocket), false, pathfind::MAX_EXPANDED).expect("a path result");
+    assert!(!r.reached, "the pocket is beyond A*'s budget from here (else this test checks nothing)");
+    let reach = reachable(map, Domain::Land, from);
+    assert!(reach[(pocket.y as u32 * map.w + pocket.x as u32) as usize], "the pocket can be walked to");
+    let w = map.w;
+    p.g.world.entities.get_mut(s).unwrap().pos = from;
+    mark_explored_except(&mut p, |t| reach[(t.y as u32 * w + t.x as u32) as usize] && t.distance_squared(pocket) <= 4);
+    p.clear_events();
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    assert!(p.run_until(300.0, |p| !finished_full(p, s).is_empty()), "the scout reached the pocket");
+    assert_eq!(finished_full(&p, s), vec![(true, true)], "complete, and walking home");
+    let left = reach.iter().zip(p.w().fog.vis[0].iter()).filter(|(r, v)| **r && **v == fog::UNEXPLORED).count();
+    assert_eq!(left, 0);
+}
+
+/// Review finding: with many explorers, all of them chased the last unexplored pocket.
+/// Tiles near another explorer's target that it is nearer to are its own: the others
+/// finish and go home at once.
+#[test]
+fn a_last_pocket_is_left_to_the_nearest_explorer() {
+    let mut p = game(MapKind::Continental, MapSize::Medium, 33);
+    let d = p.d();
+    let s = scout(&p);
+    let cpos = p.pos(p.capital());
+    let ut = p.e(s).unit_type().unwrap();
+    let mut ids = vec![s];
+    for k in 1..10 {
+        let a = k as f32 * 0.63;
+        ids.push(p.g.world.spawn_unit(&d, 0, ut, walkable_near(p.w(), cpos + Vec2::new(a.cos(), a.sin()) * 5.0)));
+    }
+    // one small pocket left, 50 tiles off
+    let reach = reachable(&p.w().map, Domain::Land, p.pos(s));
+    let w = p.w().map.w;
+    let c = Map::tile_of(cpos);
+    let pocket = (0..360)
+        .step_by(10)
+        .map(|deg| {
+            let a = (deg as f32).to_radians();
+            Map::tile_of(Map::center(c) + Vec2::new(a.cos(), a.sin()) * 50.0)
+        })
+        .find(|t| p.w().map.in_bounds(t.x, t.y) && reach[(t.y as u32 * w + t.x as u32) as usize])
+        .expect("a pocket spot");
+    mark_explored_except(&mut p, |t| t.distance_squared(pocket) <= 9);
+    p.clear_events();
+    p.cmd(Command::Explore { units: ids.clone(), queue: false });
+    p.run(3.0);
+    let chasing = ids.iter().filter(|id| explore_target(&p, **id).is_some()).count();
+    assert!(chasing <= 2, "{chasing} explorers chase the last pocket");
+    assert!(p.run_until(120.0, |p| ids.iter().all(|id| !finished_full(p, *id).is_empty())), "every explorer finished");
+    for id in &ids {
+        assert_eq!(finished_full(&p, *id).len(), 1);
+        assert!(finished_full(&p, *id)[0].1, "complete (the pocket was left to another explorer)");
+    }
+}
+
+/// Review finding: an Aggressive military explorer walking home never fought back.
+#[test]
+fn explorers_walking_home_defend_themselves() {
+    let mut st = setup(MapKind::Steppe, MapSize::Small, 72, StartResources::Standard);
+    st.reveal_map = true;
+    st.attrition = false;
+    let mut p = Pilot::new(st);
+    let d = p.d();
+    let cpos = p.pos(p.capital());
+    let dir = if cpos.x < 80.0 { 1.0 } else { -1.0 };
+    let r = p.g.world.spawn_unit(&d, 0, p.unit_type("raider"), walkable_near(p.w(), cpos + Vec2::new(dir * 45.0, 0.0)));
+    p.cmd(Command::Explore { units: vec![r], queue: false });
+    assert!(matches!(p.e(r).u().order, Order::Explore { returning: true, .. }), "nothing to explore: walking home");
+    p.run(1.0);
+    let enemy = p.g.world.spawn_unit(&d, 1, p.unit_type("raider"), p.pos(r) + Vec2::new(0.8, 0.0));
+    p.cmd_as(1, Command::Attack { units: vec![enemy], target: r, queue: false });
+    let mut fought = false;
+    for _ in 0..(20 * d.rules.ticks_per_second) {
+        p.step();
+        if !p.alive(r) || !p.alive(enemy) {
+            break;
+        }
+        fought |= p.e(r).target == Some(enemy) && matches!(p.e(r).u().order, Order::Explore { returning: true, .. });
+    }
+    assert!(fought, "fought back on its way home");
+    if p.alive(r) {
+        assert!(p.run_until(90.0, |p| p.e(r).u().order == Order::Idle), "then went on home");
+        assert!(p.pos(r).distance(cpos) < 8.0);
+    }
+}
+
+/// Review finding: pressing X again on an exploring unit restarted its order (new
+/// target, swinging round, the random sequence from the start).
+#[test]
+fn pressing_explore_again_keeps_the_way() {
+    let mut p = game(MapKind::Continental, MapSize::Medium, 34);
+    let s = scout(&p);
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    p.run(20.0);
+    let before = p.e(s).u().order.clone();
+    assert!(matches!(before, Order::Explore { target: Some(_), picks: 2.., returning: false }), "{before:?}");
+    let path = p.e(s).u().path.clone();
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    assert_eq!(p.e(s).u().order, before, "same target and pick count");
+    assert_eq!(p.e(s).u().path, path, "same way");
+    // a queue behind it is dropped, as with any order given without Shift
+    let spot = walkable_near(p.w(), p.pos(s));
+    p.cmd(Command::Move { units: vec![s], target: spot, queue: true, attack_move: false });
+    assert_eq!(p.e(s).u().queue.len(), 1);
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    assert!(p.e(s).u().queue.is_empty());
+    assert_eq!(p.e(s).u().order, before);
+}
+
+/// A tower first seen while the scout is on its way: if its zone lies across the rest
+/// of the route, the scout plans again (and goes around).
+#[test]
+fn a_newly_seen_tower_across_the_way_makes_the_scout_replan() {
+    let mut p = game(MapKind::Continental, MapSize::Medium, 35);
+    let s = scout(&p);
+    let d = p.d();
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    // wait for a long leg
+    assert!(p.run_until(120.0, |p| {
+        let u = p.e(s).u();
+        u.path.len() > u.path_idx && u.path.last().is_some_and(|g| g.distance(p.pos(s)) > 25.0)
+    }));
+    let u = p.e(s).u();
+    let ahead = p.pos(s) + (u.path[u.path_idx] - p.pos(s)).normalize_or_zero() * 18.0;
+    let (tower, zone) = remembered_tower(&mut p, ahead);
+    assert!(explore::route_endangered(&d, p.w(), s), "the tower's zone lies across the way");
+    let hp = p.e(s).hp;
+    p.step();
+    p.step();
+    assert!(!explore::route_endangered(&d, p.w(), s), "planned again around it");
+    for _ in 0..(30 * d.rules.ticks_per_second) {
+        p.step();
+        assert!(p.pos(s).distance(zone.pos) > zone.radius - 1.0, "walked into the new tower's zone");
+    }
+    assert_eq!(p.e(s).hp, hp);
+    assert!(p.alive(tower));
 }
 
 #[test]
@@ -482,9 +756,9 @@ fn twenty_explorers_on_a_huge_map_keep_ticks_small() {
         for _ in 0..n {
             let mut b = explore::Budget::new();
             let t0 = Instant::now();
-            let pick = explore::pick(&d, p.w(), id, None, &mut b);
+            let pick = explore::pick(&d, p.w(), id, &explore::Request::default(), &mut b);
             v.push(t0.elapsed().as_secs_f64() * 1000.0);
-            last = (b.spent, pick);
+            last = (b.spent, pick.clone());
         }
         v.sort_by(f64::total_cmp);
         (v[n / 2], last.0, last.1)
@@ -499,7 +773,7 @@ fn twenty_explorers_on_a_huge_map_keep_ticks_small() {
     st.reveal_map = true;
     let r = Pilot::new(st);
     let (t_done, n_done, pick) = time_pick(&r, scout(&r));
-    assert!(matches!(pick, explore::Pick::Done { home: Some(_) }));
+    assert!(matches!(pick, explore::Pick::Done { home: Some(_), route: Some(_), .. }));
     println!(
         "single searches (median of 20): first pick {t_start:.2} ms / {n_start} tiles; after a minute {t_min:.2} ms / {n_min} tiles; \
          map-wide (done) {t_done:.2} ms / {n_done} tiles"

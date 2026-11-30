@@ -164,9 +164,11 @@ pub fn ingest_events(defs: &Defs, s: &mut Session, events: &[GameEvent], now: f6
             GameEvent::CommandRejected { player, error } if *player == viewer => {
                 s.hud.note(describe::command_error(defs, error), NoteKind::Warn, None, now);
             }
-            GameEvent::ExploreFinished { player, unit, returning } if *player == viewer => {
+            GameEvent::ExploreFinished { player, unit, returning, complete } if *player == viewer => {
                 let n = w.entities.get(*unit).map_or_else(|| "A unit".to_string(), |e| describe::entity_name(defs, e));
-                let text = if *returning { format!("{n} finished exploring and is returning home") } else { format!("{n} finished exploring") };
+                // not complete: what is left is guarded by known enemy defenses (or out of its reach)
+                let done = if *complete { "finished exploring" } else { "explored all it can safely reach" };
+                let text = if *returning { format!("{n} {done} and is returning home") } else { format!("{n} {done}") };
                 let p = ent_pos(*unit);
                 s.hud.note_unit(text, NoteKind::Info, p, Some(*unit), now);
             }

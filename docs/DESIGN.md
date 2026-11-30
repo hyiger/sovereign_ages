@@ -135,27 +135,35 @@ Stances: Aggressive (chase within sight), Defensive (engage within range+3 then
 return home), Stand Ground, Passive (civilians, scouts, spies).
 
 **Explore** (any unit that can move; X or the command card, Shift queues it after
-the current orders). The unit scouts on its own: it heads for an unexplored tile
-it can reach in its own domain (land units over land, fords and bridges, never
-ferried; ships over water; aircraft anywhere) and picks the next one as soon as
-it has seen the current one. Targets are drawn at random among the best few,
-scored by how much unknown land lies around them, how short the path is and how
-little of it crosses land already explored, and how well they continue the
-current heading (no zig-zag back over known ground); targets other explorers of
-the same player are heading to are avoided (several scouts fan out), as are known
-dangers — enemy towers, forts and cities seen or remembered, and enemy armies in
-sight, within their attack range + 4 tiles — and, when otherwise alike, enemy
-territory (land military units suffer attrition there). The randomness comes from
-the match seed, the unit and a per-unit counter, so it is deterministic. A path
-that fails, a unit stuck in place or one hit while not fighting back re-plans
-(three picks in a row without getting anywhere end the order). When nothing the
-unit can reach is left unexplored (other islands may remain), the owner is told
-once ("Scout finished exploring and is returning home") and the unit walks to its
-nearest city by path (else the nearest tile of its own territory; else it stays
-put) and goes Idle; with an order queued behind Explore it carries on with that
-instead. Any new order replaces Explore; garrisoning drops it. Explorers never
-chase: only an Aggressive military explorer that is attacked fights back (within
-8 tiles of where the fight began), then resumes.
+the current orders; pressing it again on a unit already exploring keeps its way).
+The unit scouts on its own: it heads for an unexplored tile it can reach in its own
+domain (land units over land, fords and bridges, never ferried; ships over water;
+aircraft anywhere) and picks the next one as soon as it has seen the current one.
+Targets are drawn at random among the best few, scored by how short the path is and
+how little of it crosses land already explored, how well they continue the current
+heading (no zig-zag back over known ground) and, a little, by how much unknown land
+lies around them (preferring wholly unknown areas strongly leaves small pockets
+behind that later cost long walks back over explored land). Explorers of the same player share the work: land near the target of
+another explorer that is nearer to it is left to that one (an explorer with nothing
+else left is done), and targets close to others' are avoided (several scouts fan
+out). The unit walks the search's own route, which goes around known dangers —
+enemy towers, forts and cities seen or remembered, and enemy armies in sight, within
+their attack range + 4 tiles — and plans again when a newly seen tower or city lies
+across the rest of its way or when it is hit. Land inside the zone of an enemy
+building is only looked at from outside it; what cannot be seen from there is
+guarded and left alone. When targets are otherwise alike, enemy territory is avoided
+(land military units suffer attrition there). The randomness comes from the match
+seed, the unit and a per-unit counter, so it is deterministic. A walk that fails or
+a unit stuck at the end of its way plans again and avoids that target from then on
+(three picks in a row without getting anywhere end exploring). When nothing the
+unit can reach is left unexplored (other islands may remain), the owner is told once
+("Scout finished exploring and is returning home", or "Scout explored all it can
+safely reach and is returning home" when guarded land is left) and the unit walks
+home along a planned route to its nearest city (else the nearest tile of its own
+territory; else it stays put) and goes Idle; with an order queued behind Explore it
+carries on with that instead. Any new order replaces Explore; garrisoning drops it.
+Explorers never chase: only an Aggressive military explorer that is attacked fights
+back (within 8 tiles of where the fight began, also on its way home), then resumes.
 
 ## 6. Governments and leaders
 

@@ -157,11 +157,21 @@ pub fn apply(defs: &Defs, world: &mut World, player: PlayerId, cmd: &Command) ->
         }
         Command::Explore { units, queue } => {
             for u in own_units(world, player, units) {
+                let Some(e) = world.entities.get(u) else { continue };
                 // only units that can move (a speed of 0 would "explore" forever in place)
-                let mobile = world.entities.get(u).is_some_and(|e| world.unit_stat(defs, e, crate::defs::UnitStat::Speed) > 0.0);
-                if mobile {
-                    behavior::issue(world, u, Order::EXPLORE, *queue);
+                if world.unit_stat(defs, e, crate::defs::UnitStat::Speed) <= 0.0 {
+                    continue;
                 }
+                let exploring = matches!(e.unit.as_ref().map(|u| &u.order), Some(Order::Explore { returning: false, .. }));
+                if exploring && !*queue {
+                    // already exploring: keep its target and heading (pressing X again, or
+                    // a selection mixing explorers with new units), only drop its queue
+                    if let Some(us) = world.entities.get_mut(u).and_then(|e| e.unit.as_mut()) {
+                        us.queue.clear();
+                    }
+                    continue;
+                }
+                behavior::issue(world, u, Order::EXPLORE, *queue);
             }
             Ok(())
         }

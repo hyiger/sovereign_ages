@@ -466,7 +466,7 @@ fn unit_orders(defs: &Defs, w: &World, units: &[EntityId], military: bool) -> Ve
     if mobile {
         let mut b = Btn::new(Glyph::Cmd(CmdGlyph::Explore), "Explore", Act::Explore)
             .line("Scout unexplored land on its own; returns home when nothing reachable is left.", pal::TEXT)
-            .line("Avoids known towers, forts and armies. Never chases enemies.", pal::TEXT_DIM);
+            .line("Keeps out of the range of known towers, forts, cities and armies. Never chases enemies.", pal::TEXT_DIM);
         b.fixed_key = Some("X");
         b.hint = Some("Shift: explore after the current orders");
         b.active = units.iter().all(|u| w.entities.get(*u).and_then(|e| e.unit.as_ref()).is_some_and(|us| matches!(us.order, Order::Explore { .. })));

@@ -7,6 +7,8 @@
 //!   of a group move: units that start together (same owner, same tick, nearby starts
 //!   and goals) move at the group's slowest speed, and groups of `SHARE_MIN`+ solve one
 //!   leader path that the others join (`pathfind::follow_path`).
+//! * `set_route(world, unit, waypoints)` — follow a path planned elsewhere (no search;
+//!   the goal is its last waypoint; land units stay on land).
 //! * `stop(world, unit)` — drop the path and halt.
 //! * `arrived(world, unit, radius) -> bool` — no active path, or within `radius` of its goal.
 //! * `is_moving(world, unit) -> bool` — the unit has an active (or pending) destination.
@@ -155,6 +157,24 @@ pub fn set_destination(world: &mut World, unit: EntityId, goal: Vec2) {
 /// Like `set_destination`, for units given the same Move command together.
 pub fn set_destination_group(world: &mut World, unit: EntityId, goal: Vec2) {
     request(world, unit, goal, true);
+}
+
+/// Follow `waypoints` planned elsewhere (explore's danger-aware routes): no search,
+/// the goal is the last waypoint, never across water for a land unit (one afloat
+/// may first reach the shore). A unit that gets stuck re-paths to that goal with an
+/// ordinary search. An empty route stops the unit where it is (not a failure).
+pub fn set_route(world: &mut World, unit: EntityId, waypoints: Vec<Vec2>) {
+    let afloat = world.entities.get(unit).is_some_and(|e| on_water(&world.map, e.pos));
+    let Some(u) = world.entities.get_mut(unit).and_then(|e| e.unit.as_mut()) else { return };
+    let ok = waypoints.iter().all(|p| p.is_finite());
+    u.path_goal = waypoints.last().copied().filter(|_| ok);
+    u.path = if ok { waypoints } else { Vec::new() };
+    u.path_idx = 0;
+    u.vel = Vec2::ZERO;
+    // a land unit afloat keeps its boat until it reaches the route's first (shore) tile
+    u.mv = MoveState { partial: !ok, embark_path: afloat, ..Default::default() };
+    u.repath_cooldown = 0;
+    u.stuck_ticks = 0;
 }
 
 pub fn stop(world: &mut World, unit: EntityId) {

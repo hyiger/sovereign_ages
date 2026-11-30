@@ -42,7 +42,7 @@ Each module documents its public API in its header comment. Owners:
 |---|---|
 | `mapgen.rs` | terrain, deposits, start positions for 10 map kinds |
 | `systems/pathfind.rs`, `movement.rs`, `behavior.rs` | A*, steering, separation, order state machine |
-| `systems/explore.rs` | where an exploring unit goes next (`Order::Explore` targets, home when done) |
+| `systems/explore.rs` | where an exploring unit goes next and by which way (`Order::Explore` targets and routes, home when done) |
 | `systems/combat.rs` | targeting, attacks, projectiles, damage, capture, abilities, healing |
 | `systems/economy.rs` | gathering + caps, trickle, caravans, rares, market |
 | `systems/production.rs` | placement, construction, queues, research, eras, governments, upgrades |
@@ -53,10 +53,14 @@ Each module documents its public API in its header comment. Owners:
 
 Cross-module calls (contract):
 
-* behavior → movement: `set_destination`, `stop`, `arrived`
+* behavior → movement: `set_destination`, `set_route` (follow waypoints planned
+  elsewhere, no search), `stop`, `arrived`
 * behavior → explore: `pick` (one bounded search per re-target, under the tick's
-  `explore::Budget`), which reads fog (`Fog::vis`, `Fog::threats` — the memory of
-  armed enemy buildings each player has seen), territory and other explorers' targets
+  `explore::Budget`: the target and the danger-aware route to walk, or home and the
+  route there), which reads fog (`Fog::vis`, `Fog::threats` — the memory of armed
+  enemy buildings each player has seen), territory and other explorers' targets;
+  `yields` (another explorer claims the target) and `route_endangered` (a newly
+  remembered tower or city lies across the rest of the way) trigger re-plans
 * behavior → combat: `can_attack`, `in_attack_range` (combat performs the attack
   when `Entity::target` is set and in range)
 * behavior → economy: `can_work_at`, `join_workers`, `leave_workers`, `find_gather_building`

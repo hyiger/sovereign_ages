@@ -36,19 +36,24 @@
 //!   (ends adjacent to each other cannot pay every tick).
 //! * WorkRare — walk next to the tile and stay. Leaving a WorkRare order flags the
 //!   owner's mods dirty (rare bonuses are counted from WorkRare orders).
-//! * Explore — walk to a target tile `explore::pick` chose; pick the next one as soon
-//!   as the target is explored (seen before arriving), when the path fails, when
-//!   the unit stood at its target `EXPLORE_ARRIVE_WAIT` s without seeing it, or when
-//!   the unit is hit while not fighting back (at most every `EXPLORE_FLEE_COOLDOWN` s:
-//!   it re-plans around the attackers it can see). Picks run under the tick's
-//!   `explore::Budget` (a deferred pick keeps the unit on its way and retries next
-//!   tick). `EXPLORE_MAX_FAILS` picks in a row without the unit getting anywhere end
-//!   the order. When nothing reachable is left: `GameEvent::ExploreFinished` (once),
-//!   then the queued order if any, else walk home (`returning`) and go Idle there
-//!   (Idle at once when there is no home or the unit is already there). Explorers
-//!   never chase; combat gives an Aggressive military explorer a target only after
-//!   it was hit, and it fights within `DEFENSIVE_LEASH` of where the fight began, then
-//!   resumes.
+//! * Explore — walk the route `explore::pick` planned (around known danger zones) to
+//!   the target tile it chose; pick the next one as soon as the target is explored
+//!   (seen before arriving), when the walk fails or the unit stood at the end of its
+//!   route `EXPLORE_ARRIVE_WAIT` s without seeing the target (that target is avoided
+//!   from then on), when a newly remembered enemy building's zone lies across the rest
+//!   of the route, when another explorer of the owner nearer to the target is heading
+//!   there (`explore::yields`, checked every `EXPLORE_YIELD_TICKS`), after a
+//!   self-defense fight, or when the unit is hit while not
+//!   fighting back (at most every `EXPLORE_FLEE_COOLDOWN` s: it re-plans around the
+//!   attackers it can see). Picks run under the tick's `explore::Budget` (a deferred
+//!   pick keeps the unit on its way and retries next tick). `EXPLORE_MAX_FAILS` picks
+//!   in a row without the unit getting anywhere end exploring as below (not complete).
+//!   When nothing is left: `GameEvent::ExploreFinished` (once), then the queued order
+//!   if any, else walk home along the planned route (`returning`; re-planned when the
+//!   walk is cut short) and go Idle there (Idle at once when there is no home or the
+//!   unit is already there). Explorers never chase; combat gives an Aggressive
+//!   military explorer (also one walking home) a target only after it was hit, and
+//!   it fights within `DEFENSIVE_LEASH` of where the fight began, then resumes.
 //!
 //! Approaches to buildings aim at the nearest perimeter point the unit can stand on
 //! (`approach_goal`), re-try around the perimeter when the walk ended short, and give
@@ -107,6 +112,9 @@ pub const EXPLORE_MAX_FAILS: u8 = 3;
 const EXPLORE_PROGRESS: f32 = 2.0;
 /// Explore: a unit this close to its home when it finishes just goes Idle.
 const EXPLORE_HOME_TOL: f32 = 3.0;
+/// Explore: ticks between checks whether another explorer nearer to the target is
+/// heading there (staggered by unit).
+const EXPLORE_YIELD_TICKS: u64 = 20;
 
 /// Behaviour-system bookkeeping stored on each unit (`UnitState::bh`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -141,6 +149,10 @@ pub struct BehaviorState {
     pub wait: f32,
     /// Explore: seconds until being hit may trigger another re-plan.
     pub cooldown: f32,
+    /// Explore: targets the unit failed to reach (at most `explore::MAX_AVOID`, oldest first).
+    pub avoid: Vec<IVec2>,
+    /// Explore: enemy buildings the owner remembered when the route was planned.
+    pub threats_known: u32,
 }
 
 pub fn issue(world: &mut World, unit: EntityId, order: Order, queue: bool) {
@@ -966,25 +978,20 @@ enum Repick {
     Fresh,
     /// The target has been seen.
     Seen,
-    /// The walk ended without seeing the target (no path, stuck, fog lagging).
+    /// The walk ended without seeing the target (no way through, stuck, fog lagging).
     Failed,
     /// Hit while not fighting back.
     Hit,
+    /// A self-defense fight ended (the way there was dropped for the chase).
+    Resume,
+    /// A newly remembered enemy building's zone lies across the rest of the way.
+    Danger,
+    /// Another explorer nearer to the target is heading there.
+    Yield,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn do_explore(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2>, picks: u16, returning: bool, dt: f32, budget: &mut explore::Budget) {
-    if returning {
-        let Some(t) = target.filter(|t| world.map.in_bounds(t.x, t.y)) else {
-            next_order(world, id);
-            return;
-        };
-        match approach(defs, world, id, Site::Point(Map::center(t))) {
-            Approach::Walking => {}
-            Approach::Arrived | Approach::Unreachable => next_order(world, id),
-        }
-        return;
-    }
     if defend_while_exploring(defs, world, id) {
         return;
     }
@@ -1002,80 +1009,168 @@ fn do_explore(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2
         u.bh.leash = None;
         r
     };
-    if let (true, Some(t)) = (resume, target) {
-        // a self-defense fight just ended: back on the way to the target
-        movement::set_destination(world, id, Map::center(t));
+    if returning {
+        walk_home(defs, world, id, target, picks, resume, budget);
+        return;
     }
+    let moving = movement::is_moving(world, id);
     let reason = match target {
         None => Some(Repick::Fresh),
         Some(t) if world.fog.explored(owner, t) => Some(Repick::Seen),
-        Some(_) if !movement::is_moving(world, id) => {
+        Some(_) if resume => Some(Repick::Resume),
+        Some(_) if !moving => {
             if movement::path_failed(world, id) {
                 Some(Repick::Failed)
             } else {
-                // standing at the target: the fog catches up within a recompute
+                // at the end of the route: the fog catches up within a recompute
                 let u = world.entities.get_mut(id).unwrap().u_mut();
                 u.bh.wait += dt;
                 (u.bh.wait >= EXPLORE_ARRIVE_WAIT).then_some(Repick::Failed)
             }
         }
         Some(_) => {
-            let cooldown = ent(world, id).u().bh.cooldown;
-            (!fighter && since_combat < EXPLORE_HIT_SECS && cooldown <= 0.0).then_some(Repick::Hit)
+            let bh = &ent(world, id).u().bh;
+            let hit = !fighter && since_combat < EXPLORE_HIT_SECS && bh.cooldown <= 0.0;
+            // a newly remembered tower, fort or city across the rest of the way
+            let known = explore::known_threat_count(world, owner) as u32;
+            let new_threat = known > bh.threats_known;
+            if known != bh.threats_known {
+                world.entities.get_mut(id).unwrap().u_mut().bh.threats_known = known;
+            }
+            let check = (world.tick + id.index as u64) % EXPLORE_YIELD_TICKS == 0;
+            if hit {
+                Some(Repick::Hit)
+            } else if new_threat && explore::route_endangered(defs, world, id) {
+                Some(Repick::Danger)
+            } else if check && target.is_some_and(|t| explore::yields(defs, world, id, t, budget)) {
+                Some(Repick::Yield)
+            } else {
+                None
+            }
         }
     };
     let Some(reason) = reason else { return };
-    // picks in a row whose walk got nowhere (stored only once a pick really runs, so a
-    // pick deferred by the tick budget is not counted again on the next tick)
-    let fails = {
+    // picks in a row whose walk got nowhere, and the targets it failed to reach (both
+    // stored only once a pick really runs: a pick deferred by the tick budget is not
+    // counted again on the next tick)
+    let (fails, avoid) = {
         let bh = &ent(world, id).u().bh;
-        match reason {
-            Repick::Failed if bh.pick_pos.is_some_and(|p| p.distance(pos) < EXPLORE_PROGRESS) => bh.fails.saturating_add(1),
-            Repick::Failed | Repick::Seen => 0,
-            Repick::Fresh | Repick::Hit => bh.fails,
-        }
+        let mut avoid = bh.avoid.clone();
+        let fails = match reason {
+            Repick::Failed => {
+                if let Some(t) = target {
+                    if avoid.len() >= explore::MAX_AVOID {
+                        avoid.remove(0);
+                    }
+                    avoid.push(t);
+                }
+                if bh.pick_pos.is_some_and(|p| p.distance(pos) < EXPLORE_PROGRESS) {
+                    bh.fails.saturating_add(1)
+                } else {
+                    0
+                }
+            }
+            Repick::Seen => 0,
+            Repick::Fresh | Repick::Hit | Repick::Resume | Repick::Danger | Repick::Yield => bh.fails,
+        };
+        (fails, avoid)
     };
-    if fails >= EXPLORE_MAX_FAILS {
-        // nowhere it can get to: stop instead of re-planning in place forever
-        finish_explore(world, id, None, picks);
-        return;
-    }
+    let give_up = fails >= EXPLORE_MAX_FAILS;
     let heading = target.map(|t| (Map::center(t) - pos).normalize_or_zero()).filter(|h| h.length_squared() > 0.5);
-    match explore::pick(defs, world, id, heading, budget) {
+    let req = explore::Request { heading, avoid: &avoid, home_only: give_up };
+    match explore::pick(defs, world, id, &req, budget) {
         Pick::Deferred => {}
-        Pick::Target(t) => {
-            retarget_order(world, id, Order::Explore { target: Some(t), picks: picks.wrapping_add(1), returning: false });
+        Pick::Target { tile, route } => {
+            retarget_order(world, id, Order::Explore { target: Some(tile), picks: picks.wrapping_add(1), returning: false });
+            let known = explore::known_threat_count(world, owner) as u32;
             let u = world.entities.get_mut(id).unwrap().u_mut();
             u.bh.pick_pos = Some(pos);
             u.bh.wait = 0.0;
             u.bh.fails = fails;
+            u.bh.avoid = avoid;
+            u.bh.threats_known = known;
             if reason == Repick::Hit {
                 u.bh.cooldown = EXPLORE_FLEE_COOLDOWN;
             }
-            movement::set_destination(world, id, Map::center(t));
+            movement::set_route(world, id, route);
         }
-        Pick::Done { home } => finish_explore(world, id, home, picks),
+        // giving up after failing over and over: it could not get to what is left
+        Pick::Done { home, route, complete } => finish_explore(world, id, home, route, picks, complete && !give_up),
     }
 }
 
 /// Exploring is over: tell the owner (once per order), then continue with the queue,
-/// walk home, or go Idle where the unit stands.
-fn finish_explore(world: &mut World, id: EntityId, home: Option<IVec2>, picks: u16) {
+/// walk home along `route` (or a path movement finds when the search did not reach
+/// home), or go Idle where the unit stands.
+fn finish_explore(world: &mut World, id: EntityId, home: Option<IVec2>, route: Option<Vec<Vec2>>, picks: u16, complete: bool) {
     let Some(e) = world.entities.get(id) else { return };
     let (owner, pos) = (e.owner, e.pos);
     let queued = !e.u().queue.is_empty();
     let home = home.filter(|h| !queued && Map::center(*h).distance(pos) > EXPLORE_HOME_TOL);
-    world.push_event(GameEvent::ExploreFinished { player: owner, unit: id, returning: home.is_some() });
+    world.push_event(GameEvent::ExploreFinished { player: owner, unit: id, returning: home.is_some(), complete });
     match home {
         Some(h) => {
             movement::stop(world, id);
             retarget_order(world, id, Order::Explore { target: Some(h), picks, returning: true });
-            // the walk home is a fresh approach (exploring counted its own failures here)
+            // the walk home is a fresh walk (exploring counted its own failures here)
             if let Some(u) = world.entities.get_mut(id).and_then(|e| e.unit.as_mut()) {
                 u.bh.fails = 0;
+                u.bh.pick_pos = Some(pos);
             }
+            follow(world, id, h, route);
         }
         None => next_order(world, id),
+    }
+}
+
+/// Walk to `home` along `route`, or let movement find the way when there is none
+/// (e.g. by ferry to a city across water).
+fn follow(world: &mut World, id: EntityId, home: IVec2, route: Option<Vec<Vec2>>) {
+    match route {
+        Some(r) => movement::set_route(world, id, r),
+        None => movement::set_destination(world, id, Map::center(home)),
+    }
+}
+
+/// The walk home of a unit that finished exploring: Idle on arrival; a walk cut short
+/// (a fight, a blocked way) is planned again from where the unit stands, at most
+/// `EXPLORE_MAX_FAILS` times in a row without getting anywhere (then Idle there).
+fn walk_home(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2>, picks: u16, resume: bool, budget: &mut explore::Budget) {
+    let Some(home) = target.filter(|t| world.map.in_bounds(t.x, t.y)) else {
+        next_order(world, id);
+        return;
+    };
+    if movement::is_moving(world, id) && !resume {
+        return;
+    }
+    let pos = ent(world, id).pos;
+    if pos.distance(Map::center(home)) <= EXPLORE_HOME_TOL {
+        next_order(world, id);
+        return;
+    }
+    let fails = {
+        let bh = &ent(world, id).u().bh;
+        let stuck = !resume && bh.pick_pos.is_some_and(|p| p.distance(pos) < EXPLORE_PROGRESS);
+        if stuck {
+            bh.fails.saturating_add(1)
+        } else {
+            0
+        }
+    };
+    if fails >= EXPLORE_MAX_FAILS {
+        next_order(world, id);
+        return;
+    }
+    match explore::pick(defs, world, id, &explore::Request { home_only: true, ..Default::default() }, budget) {
+        Pick::Deferred => {}
+        Pick::Done { home: Some(h), route, .. } => {
+            retarget_order(world, id, Order::Explore { target: Some(h), picks, returning: true });
+            let u = world.entities.get_mut(id).unwrap().u_mut();
+            u.bh.fails = fails;
+            u.bh.pick_pos = Some(pos);
+            follow(world, id, h, route);
+        }
+        _ => next_order(world, id),
     }
 }
 
