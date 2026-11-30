@@ -825,11 +825,9 @@ pub fn update(defs: &Defs, world: &mut World) {
         }
         let (id, owner) = (e.id, e.owner);
         let b = world.entities.by_index_mut(i).unwrap().b_mut();
+        // Sabotage: combat counts `disabled` down each tick; production only reads it.
         if b.disabled > 0.0 {
-            b.disabled = (b.disabled - dt).max(0.0);
-            if b.disabled > 0.0 {
-                continue;
-            }
+            continue;
         }
         if b.queue.is_empty() {
             b.prod_progress = 0.0;

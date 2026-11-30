@@ -127,7 +127,8 @@ fn cavalry_regen_only_for_cavalry_out_of_combat() {
     ent_mut(&mut w, cav).hp = 60.0;
     ent_mut(&mut w, inf).hp = 50.0;
     ent_mut(&mut w, inf).u_mut().since_combat = 100.0;
-    // freshly spawned units count as in combat for OUT_OF_COMBAT seconds
+    // the cavalry was just in a fight: no regeneration for OUT_OF_COMBAT seconds
+    ent_mut(&mut w, cav).u_mut().since_combat = 0.0;
     steps(&d, &mut w, secs(&d, 1.0));
     assert!(approx(hp(&w, cav), 60.0));
     ent_mut(&mut w, cav).u_mut().since_combat = 100.0;
@@ -147,8 +148,9 @@ fn regenerate_ability_out_of_combat() {
     let mut w = world(&d, 1);
     let u = calm(&mut w, &d, 0, "heavy_inf", v(20.0, 20.0));
     ent_mut(&mut w, u).hp = 50.0;
+    ent_mut(&mut w, u).u_mut().since_combat = 0.0; // just fought
     steps(&d, &mut w, secs(&d, 1.0));
-    assert!(approx(hp(&w, u), 50.0), "in combat (just spawned)");
+    assert!(approx(hp(&w, u), 50.0), "in combat");
     ent_mut(&mut w, u).u_mut().since_combat = combat::OUT_OF_COMBAT;
     steps(&d, &mut w, secs(&d, 1.0));
     assert!((hp(&w, u) - 53.0).abs() < 0.01, "hp {}", hp(&w, u));

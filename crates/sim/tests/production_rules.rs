@@ -702,8 +702,10 @@ fn disabled_buildings_pause_production() {
     run_production(&d, &mut w, 4.0);
     assert!(w.entities.get(city).unwrap().b().prod_progress < 1e-6);
     assert!(w.entities.get(city).unwrap().b().disabled > 0.0);
-    run_production(&d, &mut w, 1.1 + t + 0.1);
-    assert_eq!(w.entities.get(city).unwrap().b().disabled, 0.0);
+    // production only reads `disabled`; the combat system counts it down
+    assert_eq!(w.entities.get(city).unwrap().b().disabled, 5.0);
+    w.entities.get_mut(city).unwrap().b_mut().disabled = 0.0;
+    run_production(&d, &mut w, t + 0.2);
     assert_eq!(units_of(&w, 0, ut).len(), 1);
 }
 

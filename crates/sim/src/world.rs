@@ -368,7 +368,8 @@ impl World {
             hp,
             target: None,
             attack_cooldown: 0.0,
-            unit: Some(UnitState { stance, ..Default::default() }),
+            // spawn "long out of combat" so stealth units start hidden and regeneration works
+            unit: Some(UnitState { stance, since_combat: 1.0e3, ..Default::default() }),
             building: None,
             dead: false,
         };
