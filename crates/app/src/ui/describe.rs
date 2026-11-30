@@ -302,6 +302,8 @@ pub fn order(defs: &Defs, world: &World, o: &Order) -> String {
         Order::Capture { target } => format!("Capturing {}", name_of(*target)),
         Order::Trade { from, to, .. } => format!("Trading {} ↔ {}", name_of(*from), name_of(*to)),
         Order::WorkRare { .. } => "Working a rare resource".into(),
+        Order::Explore { returning: true, .. } => "Returning home from exploring".into(),
+        Order::Explore { .. } => "Exploring".into(),
     }
 }
 

@@ -722,6 +722,7 @@ pub enum CmdGlyph {
     Stop,
     AttackMove,
     Patrol,
+    Explore,
     Aggressive,
     Defensive,
     StandGround,
@@ -760,6 +761,16 @@ pub fn paint_cmd_glyph(p: &Painter, r: Rect, g: CmdGlyph, c: Color32) {
                 Stroke::new(0.08 * r.width(), c),
             ));
             poly(p, r, &[(0.84, 0.36), (0.66, 0.34), (0.8, 0.54)], c);
+        }
+        CmdGlyph::Explore => {
+            // compass: a ring and a needle swung off north
+            ring(p, r, (0.5, 0.5), 0.36, 0.07, c);
+            let (sa, ca) = (0.6f32.sin(), 0.6f32.cos());
+            let tip = |k: f32| (0.5 + sa * k, 0.5 - ca * k);
+            let side = |k: f32| (0.5 + ca * k, 0.5 + sa * k);
+            poly(p, r, &[tip(0.3), side(0.09), side(-0.09)], pal::GOLD);
+            poly(p, r, &[side(-0.09), side(0.09), tip(-0.3)], c);
+            circ(p, r, (0.5, 0.5), 0.045, dark);
         }
         CmdGlyph::Aggressive => {
             line(p, r, (0.5, 0.86), (0.5, 0.3), 0.09, c);

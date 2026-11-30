@@ -3,7 +3,7 @@
 //! for buildings, orders/stances/abilities for units.
 //!
 //! Hotkeys are assigned per page from each button's name, skipping letters
-//! reserved for global commands (W A S D Q E H P T B). `B` cycles pages.
+//! reserved for global commands (W A S D Q E H P T B X). `B` cycles pages.
 
 use super::describe;
 use super::style::{self, pal, CmdGlyph};
@@ -17,7 +17,7 @@ pub const COLS: usize = 4;
 pub const ROWS: usize = 3;
 const BTN: Vec2 = Vec2::new(64.0, 50.0);
 const PAD: f32 = 4.0;
-const RESERVED: &str = "WASDQEHPTB";
+const RESERVED: &str = "WASDQEHPTBX";
 
 #[derive(Default)]
 pub struct CardState {
@@ -43,6 +43,7 @@ enum Act {
     Stance(Stance),
     AttackMove,
     Patrol,
+    Explore,
     Stop,
     Garrison,
     Ungarrison,
@@ -461,6 +462,16 @@ fn unit_orders(defs: &Defs, w: &World, units: &[EntityId], military: bool) -> Ve
         v.push(b);
         v.push(Btn::new(Glyph::Cmd(CmdGlyph::Patrol), "Patrol", Act::Patrol).line("Walk back and forth between here and a point, engaging enemies.", pal::TEXT_DIM));
     }
+    let mobile = units.iter().any(|u| w.entities.get(*u).is_some_and(|e| w.unit_stat(defs, e, UnitStat::Speed) > 0.0));
+    if mobile {
+        let mut b = Btn::new(Glyph::Cmd(CmdGlyph::Explore), "Explore", Act::Explore)
+            .line("Scout unexplored land on its own; returns home when nothing reachable is left.", pal::TEXT)
+            .line("Avoids known towers, forts and armies. Never chases enemies.", pal::TEXT_DIM);
+        b.fixed_key = Some("X");
+        b.hint = Some("Shift: explore after the current orders");
+        b.active = units.iter().all(|u| w.entities.get(*u).and_then(|e| e.unit.as_ref()).is_some_and(|us| matches!(us.order, Order::Explore { .. })));
+        v.push(b);
+    }
     v.push(Btn::new(Glyph::Cmd(CmdGlyph::Garrison), "Garrison", Act::Garrison).line("Enter a friendly building (Alt + right-click). Garrisoned units are protected and add arrows.", pal::TEXT_DIM));
     if military {
         let current: Vec<Stance> = units.iter().filter_map(|u| w.entities.get(*u).and_then(|e| e.unit.as_ref()).map(|u| u.stance)).collect();
@@ -650,7 +661,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs, blocked: bool) {
             let builders: Vec<EntityId> = units.iter().copied().filter(|u| w.entities.get(*u).is_some_and(|e| input::is_worker(defs, e))).collect();
             pages.extend(build_pages(defs, w, viewer, input::centroid(w, &builders)));
         }
-        pages.push(Page { title: "Orders", btns: unit_orders(defs, w, &units, mil) });
+        chunk("Orders", unit_orders(defs, w, &units, mil), &mut pages);
     } else if !blds.is_empty() {
         // all selected buildings of the first one's type
         let bt = w.entities.get(blds[0]).and_then(|e| e.building_type());
@@ -764,7 +775,8 @@ pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs, blocked: bool) {
         s.hud.card.page = p;
     }
     if let Some((act, shift, right)) = fired {
-        run(defs, s, act, shift, right, &units, &blds);
+        let now = ui.input(|i| i.time);
+        run(defs, s, act, shift, right, &units, &blds, now);
     }
 }
 
@@ -780,6 +792,7 @@ fn act_tag(defs: &Defs, a: &Act) -> String {
         Act::Stance(s) => format!("card:stance:{s:?}"),
         Act::AttackMove => "card:attack-move".into(),
         Act::Patrol => "card:patrol".into(),
+        Act::Explore => "card:explore".into(),
         Act::Stop => "card:stop".into(),
         Act::Garrison => "card:garrison".into(),
         Act::Ungarrison => "card:ungarrison".into(),
@@ -895,7 +908,8 @@ fn tooltip(ui: &mut Ui, b: &Btn, have: &Res) {
     }
 }
 
-fn run(defs: &Defs, s: &mut Session, act: Act, shift: bool, right: bool, units: &[EntityId], blds: &[EntityId]) {
+#[allow(clippy::too_many_arguments)]
+fn run(defs: &Defs, s: &mut Session, act: Act, shift: bool, right: bool, units: &[EntityId], blds: &[EntityId], now: f64) {
     let viewer = s.viewer;
     let w = &s.game.world;
     if right {
@@ -941,6 +955,9 @@ fn run(defs: &Defs, s: &mut Session, act: Act, shift: bool, right: bool, units: 
         Act::Stance(st) => s.game.command(viewer, Command::SetStance { units: units.to_vec(), stance: st }),
         Act::AttackMove => s.input.targeting = Targeting::AttackMove,
         Act::Patrol => s.input.targeting = Targeting::Patrol,
+        Act::Explore => {
+            input::order_explore(defs, s, shift, now);
+        }
         Act::Garrison => s.input.targeting = Targeting::Garrison,
         Act::Rally => s.input.targeting = Targeting::Rally,
         Act::Stop => s.game.command(viewer, Command::Stop { units: units.to_vec() }),

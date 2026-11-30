@@ -134,6 +134,29 @@ garrisoned unit adds +1 projectile (max 5 per volley).
 Stances: Aggressive (chase within sight), Defensive (engage within range+3 then
 return home), Stand Ground, Passive (civilians, scouts, spies).
 
+**Explore** (any unit that can move; X or the command card, Shift queues it after
+the current orders). The unit scouts on its own: it heads for an unexplored tile
+it can reach in its own domain (land units over land, fords and bridges, never
+ferried; ships over water; aircraft anywhere) and picks the next one as soon as
+it has seen the current one. Targets are drawn at random among the best few,
+scored by how much unknown land lies around them, how short the path is and how
+little of it crosses land already explored, and how well they continue the
+current heading (no zig-zag back over known ground); targets other explorers of
+the same player are heading to are avoided (several scouts fan out), as are known
+dangers — enemy towers, forts and cities seen or remembered, and enemy armies in
+sight, within their attack range + 4 tiles — and, when otherwise alike, enemy
+territory (land military units suffer attrition there). The randomness comes from
+the match seed, the unit and a per-unit counter, so it is deterministic. A path
+that fails, a unit stuck in place or one hit while not fighting back re-plans
+(three picks in a row without getting anywhere end the order). When nothing the
+unit can reach is left unexplored (other islands may remain), the owner is told
+once ("Scout finished exploring and is returning home") and the unit walks to its
+nearest city by path (else the nearest tile of its own territory; else it stays
+put) and goes Idle; with an order queued behind Explore it carries on with that
+instead. Any new order replaces Explore; garrisoning drops it. Explorers never
+chase: only an Aggressive military explorer that is attacked fights back (within
+8 tiles of where the fight began), then resumes.
+
 ## 6. Governments and leaders
 
 A **Capitol** building (one per player) lets you adopt a government. Tiers unlock
@@ -214,7 +237,7 @@ provinces wins. Campaign state is saved between battles.
 
 Left-click select, drag box-select, Shift add, double-click select all of type
 on screen. Right-click context order (move/attack/gather/build/garrison).
-A attack-move, S stop, Shift queues, ⌘/Ctrl+1–9 assign control group, 1–9 recall
+A attack-move, S stop, X explore, Shift queues, ⌘/Ctrl+1–9 assign control group, 1–9 recall
 (double-tap centres), . (period) cycle idle workers, , (comma) idle military, H home
 city, Space last notification, F1–F4 game speed, P/Esc pause/menu. WASD/arrows or
 edge-scroll pan, wheel/pinch zoom, Q/E rotate (middle-drag rotate).

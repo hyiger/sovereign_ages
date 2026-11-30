@@ -16,6 +16,10 @@
 //! hud (workers selected), city (city centre selected), army (mixed army
 //! selected), pause, tech, scores, gov (government dialog), market, postgame,
 //! place (building placement; pair with --mouse to see the cursor hint),
+//! explore (the starting scout selected: its command card with Explore; pair with
+//! --mouse to see a tooltip), exploring (both scouts of a two-scout start sent
+//! exploring 90 s earlier, one selected, camera on it; with --reveal they start away
+//! from home, the order finishes at once and they walk home: the HUD notification),
 //! showcase (every unit/building model in a test world; fog unless --reveal),
 //! stress (1600 units of 8 players; SOVEREIGN_RENDER_STATS=1 prints timings).
 //! --cam X,Y,DIST[,YAW_DEG] sets the camera for screenshots.
@@ -172,6 +176,42 @@ fn scripted_match_state(client: &mut client::Client, scene: &str) {
                 b.prod_progress = 6.0;
                 s.selection = vec![c];
             }
+        }
+        "explore" | "exploring" => {
+            let scouts: Vec<EntityId> = w.owned(viewer).filter(|e| e.unit_type().is_some_and(|u| defs.unit(u).class == UnitClass::Scout)).map(|e| e.id).collect();
+            let Some(&first) = scouts.first() else { return };
+            if scene == "exploring" {
+                // a second scout to show fanning out
+                let ut = w.entities.get(first).and_then(|e| e.unit_type()).unwrap();
+                let p = w.entities.get(first).unwrap().pos + glam::Vec2::new(0.8, 0.0);
+                let second = w.spawn_unit(&defs, viewer, ut, p);
+                // on a revealed map exploring is over at once: start away from home so
+                // the scouts walk back (and the notification says so)
+                let revealed = w.fog.reveal_all;
+                if revealed {
+                    for (k, id) in [first, second].into_iter().enumerate() {
+                        let want = city_pos + glam::Vec2::new(18.0 + 3.0 * k as f32, 10.0);
+                        let t = sovereign_sim::systems::pathfind::nearest_walkable(&w.map, Domain::Land, w.map.clamp_pos(want));
+                        if let (Some(t), Some(e)) = (t, w.entities.get_mut(id)) {
+                            e.pos = Map::center(t);
+                            e.prev_pos = e.pos;
+                        }
+                    }
+                }
+                s.game.command(viewer, Command::Explore { units: vec![first, second], queue: false });
+                let mut events = Vec::new();
+                let secs = if revealed { 3 } else { 90 };
+                for _ in 0..(secs * defs.rules.ticks_per_second) {
+                    s.game.step();
+                    events.extend(s.game.world.drain_events());
+                }
+                ui::hud::ingest_events(&defs, s, &events, now);
+                if let Some(e) = s.game.world.entities.get(first) {
+                    s.camera.jump_to(e.pos);
+                    s.camera.distance = (s.camera.distance * 1.6).min(s.camera.max_distance);
+                }
+            }
+            s.selection = vec![first];
         }
         "army" => {
             let mut ids = Vec::new();

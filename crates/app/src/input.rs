@@ -1,7 +1,7 @@
 //! In-game world input: picking, selection (click / box / double-click /
 //! control groups), context orders, targeting modes (attack-move, patrol,
 //! garrison, rally, abilities, building placement), camera control and global
-//! hotkeys. Everything is read from egui's input state after the HUD has been
+//! hotkeys (X: explore). Everything is read from egui's input state after the HUD has been
 //! laid out, so clicks on UI panels never reach the world.
 //!
 //! Coordinates: egui works in points; the camera works in physical pixels
@@ -203,6 +203,22 @@ fn add_marker(s: &mut Session, pos: Vec2, now: f64, color: Color32) {
     if s.input.markers.len() > 16 {
         s.input.markers.remove(0);
     }
+}
+
+/// Own selected units that can be sent exploring (any unit that can move).
+pub fn explorers(defs: &Defs, w: &World, viewer: PlayerId, sel: &[EntityId]) -> Vec<EntityId> {
+    own_units(w, viewer, sel).into_iter().filter(|u| w.entities.get(*u).is_some_and(|e| w.unit_stat(defs, e, UnitStat::Speed) > 0.0)).collect()
+}
+
+/// Send the selection's mobile units exploring (`queue`: after their current
+/// orders). The marker at their center gives the usual order acknowledgment.
+/// Returns whether an order was given.
+pub fn order_explore(defs: &Defs, s: &mut Session, queue: bool, now: f64) -> bool {
+    let units = explorers(defs, &s.game.world, s.viewer, &s.selection);
+    let Some(c) = centroid(&s.game.world, &units) else { return false };
+    s.game.command(s.viewer, Command::Explore { units, queue });
+    add_marker(s, c, now, pal::GOLD);
+    true
 }
 
 /// Right-click context order on an entity or the ground.
@@ -894,6 +910,11 @@ fn hotkeys(ctx: &egui::Context, s: &mut Session, f: &FrameCtx, now: f64) {
                 let units = own_units(&s.game.world, viewer, &s.selection);
                 if !units.is_empty() && !spectator {
                     s.game.command(viewer, Command::Stop { units });
+                }
+            }
+            Key::X => {
+                if !spectator {
+                    order_explore(defs, s, m.shift, now);
                 }
             }
             Key::H => {

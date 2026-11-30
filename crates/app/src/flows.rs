@@ -440,6 +440,26 @@ fn skirmish(f: &mut Flow) {
     assert_eq!(f.world().entities.get(city).unwrap().b().queue.len(), 1, "right-click cancels one");
     f.ok("right-click on Train cancels one queued unit (refunded)");
 
+    // ---- scout: Explore from the card, Stop, then the X key ----------------------
+    let scout = f.world().owned(f.viewer()).find(|e| e.unit_type().is_some_and(|u| defs.unit(u).class == UnitClass::Scout)).map(|e| e.id).expect("a starting scout");
+    f.select_entity(scout, "scout");
+    let order = |f: &Flow| f.world().entities.get(scout).map(|e| e.u().order.clone());
+    f.click_tag("card:explore", Modifiers::NONE);
+    f.frames(2);
+    assert!(matches!(order(f), Some(Order::Explore { .. })), "the card's Explore button sends the scout exploring: {:?}", order(f));
+    f.advance(4.0);
+    let o = order(f).expect("scout alive");
+    assert!(matches!(o, Order::Explore { target: Some(_), returning: false, .. }), "it picked a target: {o:?}");
+    assert_eq!(crate::ui::describe::order(&defs, f.world(), &o), "Exploring");
+    f.shot("scout-exploring");
+    f.key(Key::S, Modifiers::NONE);
+    f.frames(2);
+    assert_eq!(order(f), Some(Order::Idle), "S stops exploring");
+    f.key(Key::X, Modifiers::NONE);
+    f.frames(2);
+    assert!(matches!(order(f), Some(Order::Explore { .. })), "X sends it exploring again");
+    f.ok("scout: card Explore button and the X key send it exploring (a target picked, \"Exploring\" shown); S stops it");
+
     // ---- academy and research -----------------------------------------------------
     f.grant(Res { food: 600.0, timber: 600.0, ..Res::ZERO });
     f.select_workers();

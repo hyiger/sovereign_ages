@@ -29,6 +29,8 @@ pub struct Note {
     pub text: String,
     pub kind: NoteKind,
     pub pos: Option<glam::Vec2>,
+    /// Unit the note is about: clicking jumps to where it is now (else to `pos`).
+    pub unit: Option<EntityId>,
     pub time: f64,
 }
 
@@ -58,6 +60,10 @@ impl HudState {
         self.market_open = false;
     }
     pub fn note(&mut self, text: impl Into<String>, kind: NoteKind, pos: Option<glam::Vec2>, now: f64) {
+        self.note_unit(text, kind, pos, None, now);
+    }
+    /// A note about a unit (clicking it follows the unit).
+    pub fn note_unit(&mut self, text: impl Into<String>, kind: NoteKind, pos: Option<glam::Vec2>, unit: Option<EntityId>, now: f64) {
         let text = text.into();
         // collapse duplicates arriving in quick succession
         if let Some(last) = self.notes.last_mut() {
@@ -66,7 +72,7 @@ impl HudState {
                 return;
             }
         }
-        self.notes.push(Note { text, kind, pos, time: now });
+        self.notes.push(Note { text, kind, pos, unit, time: now });
         if self.notes.len() > 40 {
             self.notes.remove(0);
         }
@@ -157,6 +163,12 @@ pub fn ingest_events(defs: &Defs, s: &mut Session, events: &[GameEvent], now: f6
             }
             GameEvent::CommandRejected { player, error } if *player == viewer => {
                 s.hud.note(describe::command_error(defs, error), NoteKind::Warn, None, now);
+            }
+            GameEvent::ExploreFinished { player, unit, returning } if *player == viewer => {
+                let n = w.entities.get(*unit).map_or_else(|| "A unit".to_string(), |e| describe::entity_name(defs, e));
+                let text = if *returning { format!("{n} finished exploring and is returning home") } else { format!("{n} finished exploring") };
+                let p = ent_pos(*unit);
+                s.hud.note_unit(text, NoteKind::Info, p, Some(*unit), now);
             }
             GameEvent::Notice { player, text } if *player == viewer || *player == NEUTRAL => {
                 s.hud.note(text.clone(), NoteKind::Info, None, now);
@@ -455,7 +467,9 @@ fn notifications(ctx: &egui::Context, s: &mut Session, now: f64, bottom_left: Po
             let font = FontId::proportional(13.5);
             let galley = ui.painter().layout_no_wrap(n.text.clone(), font, col.gamma_multiply(alpha));
             let size = galley.size() + Vec2::new(22.0, 6.0);
-            let (rect, resp) = ui.allocate_exact_size(size, if n.pos.is_some() { Sense::click() } else { Sense::hover() });
+            // a note about a unit follows it (while it lives and is on the map)
+            let target = n.unit.and_then(|u| s.game.world.entities.get(u)).filter(|e| e.on_map()).map(|e| e.pos).or(n.pos);
+            let (rect, resp) = ui.allocate_exact_size(size, if target.is_some() { Sense::click() } else { Sense::hover() });
             // a short, sound-less pulse: the outline flashes in the note's colour when it arrives
             let pulse = if age < 1.5 { (1.0 - age / 1.5) as f32 } else { 0.0 };
             // near-opaque dark plate: coloured text must stay legible over bright terrain
@@ -465,10 +479,10 @@ fn notifications(ctx: &egui::Context, s: &mut Session, now: f64, bottom_left: Po
             }
             ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())), CornerRadius::same(1), col.gamma_multiply(alpha));
             ui.painter().galley(rect.min + Vec2::new(12.0, 3.0), galley, col);
-            if n.pos.is_some() {
+            if target.is_some() {
                 let resp = resp.on_hover_text("Click to jump there");
                 if resp.clicked() {
-                    jump = n.pos;
+                    jump = target;
                 }
             }
         }

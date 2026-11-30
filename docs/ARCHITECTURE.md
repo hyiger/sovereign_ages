@@ -42,6 +42,7 @@ Each module documents its public API in its header comment. Owners:
 |---|---|
 | `mapgen.rs` | terrain, deposits, start positions for 10 map kinds |
 | `systems/pathfind.rs`, `movement.rs`, `behavior.rs` | A*, steering, separation, order state machine |
+| `systems/explore.rs` | where an exploring unit goes next (`Order::Explore` targets, home when done) |
 | `systems/combat.rs` | targeting, attacks, projectiles, damage, capture, abilities, healing |
 | `systems/economy.rs` | gathering + caps, trickle, caravans, rares, market |
 | `systems/production.rs` | placement, construction, queues, research, eras, governments, upgrades |
@@ -53,6 +54,9 @@ Each module documents its public API in its header comment. Owners:
 Cross-module calls (contract):
 
 * behavior → movement: `set_destination`, `stop`, `arrived`
+* behavior → explore: `pick` (one bounded search per re-target, under the tick's
+  `explore::Budget`), which reads fog (`Fog::vis`, `Fog::threats` — the memory of
+  armed enemy buildings each player has seen), territory and other explorers' targets
 * behavior → combat: `can_attack`, `in_attack_range` (combat performs the attack
   when `Entity::target` is set and in range)
 * behavior → economy: `can_work_at`, `join_workers`, `leave_workers`, `find_gather_building`
@@ -197,6 +201,10 @@ cargo test -p sovereign-sim --release             # rules + data validation + he
 cargo run --release -p sovereign-sim --example autoplay -- --players 4 --minutes 30 --difficulties hard,easy
                                                   # AI-vs-AI matches with a milestone table (--profile-ai, --detail;
                                                   # --humans 0 makes slot 0 a passive human)
+cargo run --release -p sovereign-sim --example explore_coverage -- --seeds 11,12,13 [--trail DIR]
+                                                  # Explore order vs scripted scouts: coverage over time, revisits
+cargo test --release -p sovereign-sim --test explore -- --ignored --nocapture --test-threads=1
+                                                  # 20 explorers on a Huge map: search costs, worst tick
 cargo run -p sovereign-app -- --screenshot shot.png --ticks 600 --spectate --reveal
 cargo run --release -p sovereign-app -- --flow /tmp/flows   # scripted end-to-end UI flows + screenshots
 cargo test -p sovereign-app                       # client: picking, pan speeds, card vs. sim rules
