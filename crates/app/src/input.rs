@@ -1086,7 +1086,8 @@ mod tests {
     fn clockwise_finger_rotation_turns_the_map_clockwise() {
         // the rotate gesture applies `yaw -= rot` with egui's clockwise-positive rot
         let screen = Vec2::new(1280.0, 800.0);
-        let mut cam = Camera { target: Vec2::new(64.0, 64.0), ..Default::default() };
+        let mut cam = Camera::default();
+        cam.jump_to(Vec2::new(64.0, 64.0));
         cam.aspect = screen.x / screen.y;
         let c = cam.world_to_screen(Vec3::new(64.0, 0.0, 64.0), screen).unwrap();
         let p = Vec3::new(70.0, 0.0, 64.0);
@@ -1104,7 +1105,8 @@ mod tests {
         let farm = defs.building_id("farm").unwrap();
         let u = w.spawn_unit(&defs, 0, spear, Vec2::new(32.0, 32.0));
         let b = w.spawn_building(&defs, 0, farm, IVec2::new(40, 40), true);
-        let mut cam = Camera { target: Vec2::new(34.0, 34.0), ..Default::default() };
+        let mut cam = Camera::default();
+        cam.jump_to(Vec2::new(34.0, 34.0));
         let screen = Vec2::new(1280.0, 800.0);
         cam.aspect = screen.x / screen.y;
         let px = entity_screen(&defs, &w, &Proj::new(&cam, screen), w.entities.get(u).unwrap()).unwrap();
