@@ -434,9 +434,14 @@ fn ships_approach_buildings_from_the_water() {
         let p = pos(&w, ship);
         assert!(w.map.tile(p.x as i32, p.y as i32).terrain.is_water(), "ship on land at {p}");
     }
-    // One land tile separates the footprint from the water, so the closest a ship's
-    // centre can get is the middle of the first water column (~1.5 tiles).
-    assert!(edge(&d, &w, ship, b) <= 1.75, "ship as close as the water allows: edge {}", edge(&d, &w, ship, b));
+    // With combat active the ship stops once the building is within its weapon range
+    // (it never needs to beach itself); it must have closed to firing range from the water.
+    let (se, be) = (w.entities.get(ship).unwrap(), w.entities.get(b).unwrap());
+    assert!(
+        sovereign_sim::systems::combat::in_attack_range(&d, &w, se, be),
+        "ship reached firing range from the water: edge {}",
+        edge(&d, &w, ship, b)
+    );
 }
 
 // ---------------------------------------------------------------------------
