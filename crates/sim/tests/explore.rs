@@ -681,6 +681,48 @@ fn aggressive_explorers_defend_themselves_but_never_hunt() {
     }
 }
 
+/// Review finding: per-search work outside the tick budget (stamping every known
+/// threat, scoring against every other explorer) stacked up in one tick. Danger zones
+/// are now looked up per tile through a per-tick grid, and a tick runs at most one big
+/// (map-wide) search: here every search must cover the map (all that is left is
+/// guarded by 400 remembered towers), and the others wait for later ticks.
+#[test]
+fn a_tick_runs_at_most_one_map_wide_search() {
+    let mut p = game(MapKind::Continental, MapSize::Huge, 42);
+    let d = p.d();
+    let s = scout(&p);
+    let cpos = p.pos(p.capital());
+    let ut = p.e(s).unit_type().unwrap();
+    let ids: Vec<EntityId> = (0..10).map(|k| p.g.world.spawn_unit(&d, 0, ut, walkable_near(p.w(), cpos + Vec2::new(4.0 + k as f32 * 0.6, 3.0)))).collect();
+    let (w, h) = (p.w().map.w as f32, p.w().map.h as f32);
+    for i in 0..20 {
+        for j in 0..20 {
+            let pos = Vec2::new((i as f32 + 0.5) * w / 20.0, (j as f32 + 0.5) * h / 20.0);
+            let id = EntityId { index: 100_000 + i * 20 + j, generation: 0 };
+            p.g.world.fog.threats[0].push(fog::SeenThreat { id, owner: 1, pos, range: 9.0, half: 1.0 });
+        }
+    }
+    let map_tiles = (w * h) as usize;
+    // each simulated tick: every explorer still waiting asks (forced, as after deferrals)
+    let mut waiting = ids.clone();
+    for tick in 0..12 {
+        let mut b = explore::Budget::new();
+        let mut whole = 0;
+        waiting.retain(|id| match explore::pick(&d, p.w(), *id, &explore::Request { force: true, ..Default::default() }, &mut b) {
+            explore::Pick::Deferred => true,
+            explore::Pick::Done { complete, .. } => {
+                assert!(!complete, "the rest is guarded");
+                whole += 1;
+                false
+            }
+            other => panic!("tick {tick}: a target among the guarded tiles: {other:?}"),
+        });
+        assert!(whole <= 1, "tick {tick}: {whole} map-wide searches");
+        assert!(b.spent < map_tiles + explore::TICK_NODES + explore::MIN_SEARCH, "tick {tick}: {} tiles of work", b.spent);
+    }
+    assert!(waiting.is_empty(), "one map-wide search per tick, every explorer served ({} left)", waiting.len());
+}
+
 /// Explorers plus some fighting, scripted as a pure function of the world.
 fn explore_script(p: &mut Pilot) {
     let t = p.w().tick;

@@ -13,9 +13,16 @@
 //!   to get there) or `Deferred` (this tick's search budget is spent; ask again next
 //!   tick). `Request::home_only` skips the frontier and only plans the way home.
 //! * `Budget` — the per-tick search budget shared by every explorer: a search starts
-//!   only while less than `TICK_NODES` of work has been done in the tick (the first
-//!   search of a tick always runs, and a started search always completes). It also
-//!   caches, per player and tick, the known dangers and the player's explorers.
+//!   only while less than `TICK_NODES` of work has been done in the tick (or it is the
+//!   tick's first) and settles at most what is left (at least `MIN_SEARCH` tiles; cut
+//!   short before it found anything, it is `Deferred`). The first search of a tick and
+//!   a forced one (`Request::force`, for a unit deferred several ticks in a row) run
+//!   whole, as long as no search of the tick has settled more than `TICK_NODES` tiles:
+//!   a tick runs at most one big (map-wide) search. It also caches, per player and
+//!   tick, the known dangers and the player's explorers.
+//!
+//! A search for home only (and every search when nothing is left to explore) stops at
+//! the first tile next to one of the owner's cities: that is the nearest by path.
 //! * `roll(seed, unit, picks) -> f32` — the deterministic random number in [0, 1) of
 //!   a unit's `picks`-th choice (match seed, unit id, counter; no shared RNG state).
 //! * `threats(defs, world, player) -> Vec<Threat>` — dangers the player knows of:
@@ -103,13 +110,18 @@ use glam::{IVec2, Vec2};
 use std::cell::RefCell;
 
 /// A search starts only while this tick's explorer searches have done less work than
-/// this (tiles settled plus scoring work; the first always runs, so a map-wide search
-/// still completes).
-pub const TICK_NODES: usize = 30_000;
+/// this (tiles settled plus scoring work), and settles at most what is left of it (at
+/// least `MIN_SEARCH` tiles; a search cut short before it found anything is deferred).
+/// The first search of a tick, and a forced one, run whole, so a map-wide search still
+/// completes.
+pub const TICK_NODES: usize = 20_000;
+/// A search that is not the tick's first settles at least this many tiles (a usual
+/// pick needs a few thousand).
+pub const MIN_SEARCH: usize = 6_000;
 /// The search stops this many sight radii of path beyond the first candidate.
-pub const EXTRA_SIGHTS: f32 = 3.0;
+pub const EXTRA_SIGHTS: f32 = 2.0;
 /// ... and never less than this many tiles beyond it.
-pub const MIN_EXTRA: f32 = 32.0;
+pub const MIN_EXTRA: f32 = 24.0;
 /// Candidates are unexplored tiles on this lattice (tiles).
 pub const LATTICE: i32 = 3;
 /// The search stops after this many candidates.
@@ -137,6 +149,9 @@ pub const CLAIM_SIGHTS: f32 = 1.5;
 /// A tile inside a building's danger zone is a candidate only within this fraction of
 /// a sight radius from the last tile of the path outside the zone (seen from there).
 pub const SEE_FRACTION: f32 = 0.85;
+/// An explorer leaves its target to another one heading near it only when that one is
+/// nearer than this fraction of its own distance (`yields`).
+pub const YIELD_RATIO: f32 = 0.7;
 /// Failed targets remembered per explore order (`Request::avoid`).
 pub const MAX_AVOID: usize = 6;
 /// Weight of the information gain in a candidate's score (`1 − w + w × gain`): a mild
@@ -175,6 +190,9 @@ pub struct Request<'a> {
     pub avoid: &'a [IVec2],
     /// Only plan the way home (`Pick::Done`).
     pub home_only: bool,
+    /// Run the search whole even when the tick's budget is spent (a unit whose
+    /// searches were deferred or cut short a few ticks in a row).
+    pub force: bool,
 }
 
 /// Result of `pick`.
@@ -199,6 +217,8 @@ pub struct Budget {
     pub spent: usize,
     /// Searches run this tick.
     pub searches: usize,
+    /// A search settled more than `TICK_NODES` tiles this tick (only one may).
+    pub big: bool,
     /// Per player: the known danger zones and the units exploring (built on first use).
     zones: Vec<Option<Zones>>,
     explorers: Vec<Option<Vec<EntityId>>>,
@@ -211,6 +231,15 @@ impl Budget {
     /// May another search run this tick?
     pub fn allows(&self) -> bool {
         self.searches == 0 || self.spent < TICK_NODES
+    }
+    /// Tiles the next search may settle (see `TICK_NODES`): the first search of a tick
+    /// and a forced one run whole unless a big search already ran this tick.
+    fn cap(&self, force: bool) -> usize {
+        if (self.searches == 0 || force) && !self.big {
+            usize::MAX
+        } else {
+            TICK_NODES.saturating_sub(self.spent).max(MIN_SEARCH)
+        }
     }
     /// The player's known danger zones this tick (built on first use).
     fn ensure_zones(&mut self, defs: &Defs, world: &World, player: PlayerId) {
@@ -559,25 +588,29 @@ pub fn pick(defs: &Defs, world: &World, unit: EntityId, req: &Request, budget: &
     if !budget.allows() {
         return Pick::Deferred;
     }
+    let cap = budget.cap(req.force);
     budget.ensure_zones(defs, world, e.owner);
     budget.ensure_explorers(world, e.owner);
     let zones = budget.zones[e.owner as usize].as_ref().expect("ensured");
     let explorers = budget.explorers[e.owner as usize].as_deref().expect("ensured");
-    let (pick, work) = search(defs, world, e, req, zones, explorers);
+    let (pick, work) = search(defs, world, e, req, zones, explorers, cap);
     budget.spent += work;
     budget.searches += 1;
+    budget.big |= work > TICK_NODES;
     pick
 }
 
 /// Should `unit` leave its target `target` to another explorer of its owner heading
-/// near it (within that one's claim radius, see the module docs) that is nearer to it?
+/// near it (within that one's claim radius, see the module docs) that is clearly
+/// nearer to it (`YIELD_RATIO` of the unit's distance: no back and forth between two
+/// explorers about as near)?
 pub fn yields(defs: &Defs, world: &World, unit: EntityId, target: IVec2, budget: &mut Budget) -> bool {
     let Some(e) = world.entities.get(unit) else { return false };
     budget.ensure_explorers(world, e.owner);
     let explorers = budget.explorers[e.owner as usize].as_deref().unwrap_or(&[]);
     budget.spent += explorers.len() / 16;
     let p = Map::center(target);
-    let mine = p.distance_squared(e.pos);
+    let mine = p.distance_squared(e.pos) * YIELD_RATIO * YIELD_RATIO;
     explorers.iter().filter(|&&id| id != unit).any(|&id| {
         let Some(o) = world.entities.get(id).filter(|o| o.on_map()) else { return false };
         match o.unit.as_ref().map(|u| &u.order) {
@@ -597,7 +630,7 @@ struct Other {
     claim: f32,
 }
 
-fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, explorers: &[EntityId]) -> (Pick, usize) {
+fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, explorers: &[EntityId], cap: usize) -> (Pick, usize) {
     let map = &world.map;
     let (w, h) = (map.w as i32, map.h as i32);
     if w == 0 || h == 0 {
@@ -618,11 +651,28 @@ fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, 
     let vis: Option<&[u8]> = if world.fog.reveal_all { None } else { world.fog.vis.get(owner as usize).map(|v| v.as_slice()) };
     let (Some(vis), false) = (vis, req.home_only) else {
         // the whole map is in view (or no fog for this owner), or only the way home
-        // is asked for: settle everything the unit can reach and pick its home
+        // is asked for: settle what the unit can reach (up to the tiles next to its
+        // nearest city) and pick its home
+        let near_city: Vec<(Vec2, f32)> = world.cities(defs, owner).filter(|c| c.is_constructed()).map(|c| (c.pos, city_reach(defs, c))).collect();
         return SCRATCH.with(|cell| {
             let mut s = cell.borrow_mut();
             let s = &mut *s;
-            let work = flood(map, domain, s, start, |_| true, zones, &mut |_, _| Flow::Go);
+            let (mut n, mut capped) = (0usize, false);
+            let work = flood(map, domain, s, start, |_| true, zones, &mut |_, idx| {
+                let p = Map::center(IVec2::new(idx as i32 % w, idx as i32 / w));
+                if near_city.iter().any(|(c, r)| p.distance_squared(*c) <= r * r) {
+                    return Flow::Stop; // next to the nearest city by path: home is found
+                }
+                n += 1;
+                if n > cap {
+                    capped = true;
+                    return Flow::Stop;
+                }
+                Flow::Go
+            });
+            if capped {
+                return (Pick::Deferred, work);
+            }
             let (home, route) = home_route(defs, world, e, s, start, zones);
             (Pick::Done { home, route, complete: true }, work)
         });
@@ -662,9 +712,16 @@ fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, 
         let mut nearest: Option<Cand> = None;
         let mut limit = u32::MAX;
         let (mut guarded_left, mut failed_left) = (false, false);
+        let (mut n, mut capped) = (0usize, false);
         let mut settled = flood(map, domain, s, start, |i| !unexplored(i), zones, &mut |s, idx| {
             let nd = &s.n[idx as usize];
             if nd.dist > limit {
+                return Flow::Stop;
+            }
+            n += 1;
+            if n > cap {
+                // out of this tick's budget: use what was found, or try again next tick
+                capped = nearest.is_none();
                 return Flow::Stop;
             }
             if !unexplored(idx as usize) {
@@ -699,6 +756,9 @@ fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, 
             }
             Flow::Go
         });
+        if capped {
+            return (Pick::Deferred, settled);
+        }
         let Some(nearest) = nearest else {
             // every tile the unit can reach is explored, left to others, guarded or failed
             let (home, route) = home_route(defs, world, e, s, start, zones);
@@ -1015,6 +1075,13 @@ fn choose(defs: &Defs, world: &World, e: &Entity, s: &Scratch, cands: &[Cand], o
         }
     }
     keep.last().map_or(first, |k| k.1)
+}
+
+/// How close to a city's center a tile counts as next to it (its footprint's half
+/// diagonal plus a tile).
+fn city_reach(defs: &Defs, c: &Entity) -> f32 {
+    let fp = c.building_type().map_or((4, 4), |bt| defs.building(bt).footprint);
+    (fp.0.max(fp.1) as f32 * 0.5) * std::f32::consts::SQRT_2 + 1.0
 }
 
 /// Home and the way there for a unit that finished exploring (see the module docs),

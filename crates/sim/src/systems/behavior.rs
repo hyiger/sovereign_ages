@@ -46,7 +46,8 @@
 //!   self-defense fight, or when the unit is hit while not
 //!   fighting back (at most every `EXPLORE_FLEE_COOLDOWN` s: it re-plans around the
 //!   attackers it can see). Picks run under the tick's `explore::Budget` (a deferred
-//!   pick keeps the unit on its way and retries next tick). `EXPLORE_MAX_FAILS` picks
+//!   pick keeps the unit on its way and retries next tick; after `EXPLORE_FORCE_AFTER`
+//!   deferrals in a row it runs whole). `EXPLORE_MAX_FAILS` picks
 //!   in a row without the unit getting anywhere end exploring as below (not complete).
 //!   When nothing is left: `GameEvent::ExploreFinished` (once), then the queued order
 //!   if any, else walk home along the planned route (`returning`; re-planned when the
@@ -115,6 +116,9 @@ const EXPLORE_HOME_TOL: f32 = 3.0;
 /// Explore: ticks between checks whether another explorer nearer to the target is
 /// heading there (staggered by unit).
 const EXPLORE_YIELD_TICKS: u64 = 20;
+/// Explore: a unit whose searches were deferred by the tick budget this many times in
+/// a row runs its next one whole (no unit waits for long behind busy ticks).
+const EXPLORE_FORCE_AFTER: u8 = 3;
 
 /// Behaviour-system bookkeeping stored on each unit (`UnitState::bh`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -153,6 +157,9 @@ pub struct BehaviorState {
     pub avoid: Vec<IVec2>,
     /// Explore: enemy buildings the owner remembered when the route was planned.
     pub threats_known: u32,
+    /// Explore: searches in a row deferred by the tick's budget (the next is forced
+    /// after `EXPLORE_FORCE_AFTER`).
+    pub deferred: u8,
 }
 
 pub fn issue(world: &mut World, unit: EntityId, order: Order, queue: bool) {
@@ -1077,8 +1084,11 @@ fn do_explore(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2
     };
     let give_up = fails >= EXPLORE_MAX_FAILS;
     let heading = target.map(|t| (Map::center(t) - pos).normalize_or_zero()).filter(|h| h.length_squared() > 0.5);
-    let req = explore::Request { heading, avoid: &avoid, home_only: give_up };
-    match explore::pick(defs, world, id, &req, budget) {
+    let force = ent(world, id).u().bh.deferred >= EXPLORE_FORCE_AFTER;
+    let req = explore::Request { heading, avoid: &avoid, home_only: give_up, force };
+    let pick = explore::pick(defs, world, id, &req, budget);
+    count_deferral(world, id, &pick);
+    match pick {
         Pick::Deferred => {}
         Pick::Target { tile, route } => {
             retarget_order(world, id, Order::Explore { target: Some(tile), picks: picks.wrapping_add(1), returning: false });
@@ -1161,7 +1171,10 @@ fn walk_home(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2>
         next_order(world, id);
         return;
     }
-    match explore::pick(defs, world, id, &explore::Request { home_only: true, ..Default::default() }, budget) {
+    let force = ent(world, id).u().bh.deferred >= EXPLORE_FORCE_AFTER;
+    let pick = explore::pick(defs, world, id, &explore::Request { home_only: true, force, ..Default::default() }, budget);
+    count_deferral(world, id, &pick);
+    match pick {
         Pick::Deferred => {}
         Pick::Done { home: Some(h), route, .. } => {
             retarget_order(world, id, Order::Explore { target: Some(h), picks, returning: true });
@@ -1171,6 +1184,13 @@ fn walk_home(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2>
             follow(world, id, h, route);
         }
         _ => next_order(world, id),
+    }
+}
+
+/// Searches of the unit deferred in a row by the tick's budget.
+fn count_deferral(world: &mut World, id: EntityId, pick: &Pick) {
+    if let Some(u) = world.entities.get_mut(id).and_then(|e| e.unit.as_mut()) {
+        u.bh.deferred = if *pick == Pick::Deferred { u.bh.deferred.saturating_add(1) } else { 0 };
     }
 }
 
