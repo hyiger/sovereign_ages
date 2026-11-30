@@ -13,8 +13,12 @@
 //! showcase (every unit/building model in a test world; fog unless --reveal),
 //! stress (1600 units of 8 players; SOVEREIGN_RENDER_STATS=1 prints timings).
 //! --cam X,Y,DIST[,YAW_DEG] sets the camera for screenshots.
+//!   sovereign-ages --render-music DIR [--seed S]
+//!                                       render the generative score's test suite
+//!                                       to WAV files in DIR, print measurements, exit
 
 mod app;
+mod audio;
 mod camera;
 mod client;
 mod gpu;
@@ -263,6 +267,16 @@ fn apply_render_scene(client: &mut client::Client, args: &Args, showcase: &Optio
 }
 
 fn main() {
+    if let Some(i) = std::env::args().position(|a| a == "--render-music") {
+        let argv: Vec<String> = std::env::args().collect();
+        let dir = argv.get(i + 1).cloned().unwrap_or_else(|| "music-renders".into());
+        let seed = argv.iter().position(|a| a == "--seed").and_then(|k| argv.get(k + 1)).and_then(|v| v.parse().ok()).unwrap_or(1);
+        if let Err(e) = audio::music::offline::render_suite(std::path::Path::new(&dir), seed) {
+            eprintln!("render-music: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let args = parse_args();
     let mut defs = Arc::new(sovereign_sim::data::load_embedded());
     let showcase = match args.scene.as_str() {

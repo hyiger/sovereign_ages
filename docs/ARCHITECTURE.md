@@ -69,6 +69,11 @@ Cross-module calls (contract):
   MSAA 3D scene resolved into the target, then egui on top. Terrain mesh with
   fog-of-war and territory textures (`terrain.rs`/`terrain.wgsl`).
 * `ui/` — egui screens (menus, HUD, campaign).
+* `audio/music.rs` + `audio/music/` — generative adaptive score: `MusicPlayer`
+  (`new`, `set_scene`, `set_era`, `set_intensity`, real-time-safe `render`
+  that adds interleaved stereo). Everything is synthesized and composed in
+  code from the seed. Design, tuning and measurements: [MUSIC.md](MUSIC.md);
+  `sovereign-ages --render-music DIR` renders a WAV test suite.
 
 ### Library versions and API notes (they differ from older tutorials)
 
