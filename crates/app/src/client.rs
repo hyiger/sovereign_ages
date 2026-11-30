@@ -90,6 +90,7 @@ impl Client {
             s.camera.pan(-pan.x * 900.0 * real_dt, pan.y * 900.0 * real_dt);
         }
         let (mw, mh) = (s.game.world.map.w as f32, s.game.world.map.h as f32);
+        s.camera.update(real_dt);
         s.camera.clamp_to(mw, mh);
 
         if s.paused {
