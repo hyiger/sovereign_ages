@@ -569,14 +569,16 @@ pub fn find_path_counted(map: &Map, domain: Domain, from: Vec2, to: Vec2, allow_
     (Some(PathResult { waypoints: wps, reached: reached_at(end) }), expanded)
 }
 
-/// Reuse a groupmate's path: join `leader` (waypoints of a reached path, at least two)
-/// at the furthest of its first waypoints visible from `from`, follow it, and leave it
-/// for `goal` from one of its last two waypoints. When no straight connection exists,
+/// Reuse a groupmate's path: join `leader` (waypoints of a reached path) at the
+/// furthest of its first waypoints visible from `from`, follow it, and leave it for
+/// `goal` from one of its last two waypoints. When no straight connection exists,
 /// short searches (at most `LINK_NODES` expansions) link to the leader's first and from
-/// its last waypoint. Returns `None` when that fails too (solve the request on its own).
+/// its last waypoint. A one-waypoint leader path (a straight walk over open ground)
+/// means: walk straight to `goal` when that corridor is passable.
+/// Returns `None` when that fails (solve the request on its own).
 pub fn follow_path(map: &Map, domain: Domain, allow_embark: bool, leader: &[Vec2], from: Vec2, goal: Vec2) -> Option<Vec<Vec2>> {
     let n = leader.len();
-    if n < 2 {
+    if n == 0 {
         return None;
     }
     let embark = allow_embark && domain == Domain::Land;
@@ -586,6 +588,14 @@ pub fn follow_path(map: &Map, domain: Domain, allow_embark: bool, leader: &[Vec2
     };
     let c_from = cost(from)?;
     let c_goal = cost(goal)?;
+    if n == 1 {
+        // the leader walks a straight line over open ground: a groupmate walks its own
+        // parallel line when that corridor is passable (crossing a grove or a hill is
+        // slower, but the group moves at its slowest member's pace anyway); otherwise
+        // it is solved on its own (a link search toward a far goal rarely pays off);
+        // both ends are passable (checked just above)
+        return line_clear(map, domain, embark, from, goal, f32::INFINITY).then(|| vec![goal]);
+    }
     let mut path: Vec<Vec2> = Vec::with_capacity(n + 2);
     let entry = (0..3.min(n - 1)).rev().find(|&i| cost(leader[i]).map_or(false, |c| line_clear(map, domain, embark, from, leader[i], c_from.max(c))));
     let k = match entry {

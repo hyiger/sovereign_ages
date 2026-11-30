@@ -51,6 +51,23 @@ pub fn fish_reach(defs: &Defs) -> f32 {
         .clamp(2.5, 12.0)
 }
 
+/// Influence radius assumed for the capital when the data defines none.
+const DEFAULT_CITY_INFLUENCE: f32 = 14.0;
+
+/// How far from the start (footprint centre to start) a guaranteed dock site may
+/// lie: the dock must fit inside the borders the capital projects at the start
+/// (docks are `own_territory` buildings), i.e. every tile centre of its 3×3
+/// footprint within the city's influence radius, with a small margin.
+pub fn dock_radius(defs: &Defs) -> f32 {
+    let infl = defs
+        .city_building()
+        .map(|b| defs.building(b).influence)
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(DEFAULT_CITY_INFLUENCE);
+    // tile centres of a 3×3 footprint lie up to √2 from its centre
+    (infl - std::f32::consts::SQRT_2 - 0.25).clamp(6.0, COAST_R)
+}
+
 /// Per-map inputs of the start checks.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Rules {
@@ -58,11 +75,19 @@ pub(super) struct Rules {
     pub rares: usize,
     pub coast: bool,
     pub reach: f32,
+    /// Dock sites must lie within this distance of the start (`dock_radius`).
+    pub dock_r: f32,
 }
 
 impl Rules {
     pub fn new(defs: &Defs, kind: MapKind) -> Rules {
-        Rules { fp: city_footprint(defs), rares: defs.rares.len(), coast: traits(kind).needs_coast, reach: fish_reach(defs) }
+        Rules {
+            fp: city_footprint(defs),
+            rares: defs.rares.len(),
+            coast: traits(kind).needs_coast,
+            reach: fish_reach(defs),
+            dock_r: dock_radius(defs),
+        }
     }
 }
 
@@ -109,8 +134,9 @@ pub struct StartCheck {
     /// Fish within the dock's reach (`fish_reach`) of a dock site, on the
     /// water that site touches.
     pub fish: bool,
-    /// A 3×3 buildable dock site within 22 tiles, reachable by land, touching
-    /// a body of at least `MIN_DOCK_WATER` water tiles.
+    /// A 3×3 buildable dock site within `dock_radius` (inside the capital's
+    /// starting borders), reachable by land, touching a body of at least
+    /// `MIN_DOCK_WATER` water tiles.
     pub dock: bool,
 }
 
@@ -303,15 +329,15 @@ struct DockSite {
     bodies: Vec<u32>,
 }
 
-/// Every dock site within `COAST_R` of `s` on start-reachable land, nearest first.
-fn dock_sites(map: &Map, inc: &impl Fn(i32, i32) -> bool, water: &Water, s: Vec2) -> Vec<DockSite> {
-    let (x0, y0, x1, y1) = disc_bounds(map, s, COAST_R);
+/// Every dock site within `r` (`dock_radius`) of `s` on start-reachable land, nearest first.
+fn dock_sites(map: &Map, inc: &impl Fn(i32, i32) -> bool, water: &Water, s: Vec2, r: f32) -> Vec<DockSite> {
+    let (x0, y0, x1, y1) = disc_bounds(map, s, r + 2.0);
     let mut out = Vec::new();
     for oy in y0..=y1 {
         for ox in x0..=x1 {
             let o = IVec2::new(ox, oy);
             let d = Map::footprint_center(o, (3, 3)).distance(s);
-            if d > COAST_R {
+            if d > r {
                 continue;
             }
             if !Map::footprint_tiles(o, (3, 3)).all(|t| clear_buildable(map, t.x, t.y) && inc(t.x, t.y)) {
@@ -380,9 +406,9 @@ pub(super) fn check_with(map: &Map, labels: &[u32], water: &Water, s: Vec2, rule
     }
     if coast {
         c.coast = !coast_tiles(map, &inc, s).is_empty();
-        let sites = dock_sites(map, &inc, water, s);
+        let sites = dock_sites(map, &inc, water, s, rules.dock_r);
         c.dock = !sites.is_empty();
-        let fish = fish_around(map, water, s, COAST_R + rules.reach + 3.0);
+        let fish = fish_around(map, water, s, rules.dock_r + rules.reach + 3.0);
         c.fish = sites.iter().any(|site| site_has_fish(&fish, site, rules.reach));
     }
     c
@@ -654,10 +680,14 @@ fn rare(g: &mut Gen, i: usize, labels: &[u32], rng: &mut Rng, avoid: &[Vec2], fo
     Some(d)
 }
 
-/// Dig a small shallow lake 13–22 tiles out in the most open direction.
+/// Dig a small shallow lake just beyond the town, in the most open direction,
+/// with its near shore inside `dock_radius` so a dock fits within the starting
+/// borders (only tiles at least 12 tiles out become water: the town and its
+/// farmland stay dry).
 fn dig_pond(g: &mut Gen, i: usize, rng: &mut Rng) {
     let s = g.lay.starts[i];
-    let (dist, rad) = (17.5, 4.5);
+    let rad = 4.5;
+    let dist = dock_radius(g.defs) + rad - 1.0;
     let mut best = (f32::NEG_INFINITY, Vec2::X);
     for d in directions(rng) {
         let c = s + d * dist;
@@ -713,21 +743,24 @@ fn dock_rects(w: IVec2, l: IVec2) -> [IVec2; 3] {
     [o, o - along, o + along]
 }
 
-/// Shape the cheapest stretch of shore within `COAST_R` into a dock site:
+/// Shape the cheapest stretch of shore within `dock_radius` into a dock site:
 /// mountains become hills, marsh dry land, forest is cleared, and a strip of
 /// land links the site to the start when it is not already reachable.
 /// Returns false when no shore qualifies.
 fn make_dock(g: &mut Gen, i: usize, labels: &[u32], water: &Water) -> bool {
     let s = g.lay.starts[i];
+    let dock_r = dock_radius(g.defs);
     let comp = comp_at(&g.map, labels, s);
     let in_comp = |g: &Gen, t: IVec2| g.map.in_bounds(t.x, t.y) && labels[g.map.idx(t.x, t.y)] == comp;
     // (cost, origin, water tile, linked to the start's land)
     let mut best: Option<(f32, IVec2, IVec2, bool)> = None;
-    let (x0, y0, x1, y1) = disc_bounds(&g.map, s, COAST_R);
+    // the water tile lies at most ~2.5 tiles beyond the footprint centre
+    let water_r = dock_r + 2.5;
+    let (x0, y0, x1, y1) = disc_bounds(&g.map, s, water_r);
     for y in y0..=y1 {
         for x in x0..=x1 {
             let w = IVec2::new(x, y);
-            if tile_dist(s, x, y) > COAST_R || !convertible(g, x, y) || water.dock_body(&g.map, x, y).is_none() {
+            if tile_dist(s, x, y) > water_r || !convertible(g, x, y) || water.dock_body(&g.map, x, y).is_none() {
                 continue;
             }
             for (dx, dy) in N4 {
@@ -737,7 +770,7 @@ fn make_dock(g: &mut Gen, i: usize, labels: &[u32], water: &Water) -> bool {
                 }
                 for o in dock_rects(w, l) {
                     let d = Map::footprint_center(o, (3, 3)).distance(s);
-                    if d > COAST_R - 0.25 {
+                    if d > dock_r - 0.25 {
                         continue;
                     }
                     let mut cost = d * 0.1;
@@ -834,6 +867,7 @@ fn stock_fish(g: &mut Gen, water: &Water, site: &DockSite, reach: f32) -> bool {
 fn coast(g: &mut Gen, i: usize, rng: &mut Rng) {
     let s = g.lay.starts[i];
     let reach = fish_reach(g.defs);
+    let dock_r = dock_radius(g.defs);
     for attempt in 0..3 {
         let labels = grid::land_labels(&g.map).0;
         let water = Water::new(&g.map, true);
@@ -844,10 +878,10 @@ fn coast(g: &mut Gen, i: usize, rng: &mut Rng) {
         let (has_coast, sites) = {
             let map = &g.map;
             let inc = |x: i32, y: i32| map.in_bounds(x, y) && labels[map.idx(x, y)] == comp;
-            (!coast_tiles(map, &inc, s).is_empty(), dock_sites(map, &inc, &water, s))
+            (!coast_tiles(map, &inc, s).is_empty(), dock_sites(map, &inc, &water, s, dock_r))
         };
         if has_coast && !sites.is_empty() {
-            let fish = fish_around(&g.map, &water, s, COAST_R + reach + 3.0);
+            let fish = fish_around(&g.map, &water, s, dock_r + reach + 3.0);
             if !sites.iter().any(|site| site_has_fish(&fish, site, reach)) {
                 for site in &sites {
                     if stock_fish(g, &water, site, reach) {

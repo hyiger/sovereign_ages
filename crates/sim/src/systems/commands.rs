@@ -1,11 +1,12 @@
 //! Validation and application of player commands (shared by UI and AI).
 
 use crate::command::{Command, CommandError, PlayerCommand};
-use crate::defs::{Ability, Defs};
+use crate::defs::{Ability, Defs, Domain};
 use crate::entity::{EntityKind, Order};
 use crate::events::GameEvent;
 use crate::ids::*;
-use crate::systems::{behavior, combat, economy, production};
+use crate::map::Map;
+use crate::systems::{behavior, combat, economy, pathfind, production};
 use crate::world::World;
 
 /// Filter `units` to live, on-map units owned by `player`.
@@ -25,6 +26,30 @@ fn own_building(world: &World, player: PlayerId, b: EntityId) -> Result<(), Comm
         Some(e) if e.owner == player && e.is_building() && !e.dead => Ok(()),
         Some(_) => Err(CommandError::NotOwner),
         None => Err(CommandError::InvalidTarget),
+    }
+}
+
+/// Tiles a group member may be moved off its formation slot to find standing room.
+const SLOT_SEARCH_R: i32 = 3;
+
+/// Destination of one member of a group move: its formation `slot`, unless the
+/// unit could not stand there (water for land units, land for ships, a building)
+/// while it could stand at the clicked `target` — then the nearest tile it can
+/// stand on near the slot (else the target itself). Without this a click next to
+/// a shore sent the members whose slots fell on the water out to sea, where
+/// auto-embarked land units stayed afloat for good.
+fn formation_slot(defs: &Defs, world: &World, unit: EntityId, target: glam::Vec2, slot: glam::Vec2) -> glam::Vec2 {
+    let Some(domain) = world.entities.get(unit).and_then(|e| e.unit_type()).map(|ut| defs.unit(ut).domain) else { return slot };
+    if domain == Domain::Air || !slot.is_finite() || !target.is_finite() {
+        return slot;
+    }
+    let stand = |p: glam::Vec2| pathfind::passable(&world.map, domain, false, Map::tile_of(p));
+    if stand(slot) || !stand(target) {
+        return slot;
+    }
+    match pathfind::nearest_passable(&world.map, domain, false, slot, SLOT_SEARCH_R, Some(target)) {
+        Some(t) => Map::center(t),
+        None => target,
     }
 }
 
@@ -54,7 +79,8 @@ pub fn apply(defs: &Defs, world: &mut World, player: PlayerId, cmd: &Command) ->
             for (i, u) in units.iter().enumerate() {
                 let gx = (i as i32 % side) as f32 - (side - 1) as f32 * 0.5;
                 let gy = (i as i32 / side) as f32 - (side - 1) as f32 * 0.5;
-                let t = world.map.clamp_pos(*target + glam::Vec2::new(gx, gy) * spacing);
+                let slot = world.map.clamp_pos(*target + glam::Vec2::new(gx, gy) * spacing);
+                let t = formation_slot(defs, world, *u, *target, slot);
                 behavior::issue(world, *u, Order::Move { target: t, attack_move: *attack_move }, *queue);
             }
             Ok(())

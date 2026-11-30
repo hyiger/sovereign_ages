@@ -23,7 +23,9 @@
 //! At most `MAX_SOLVES_PER_TICK` individual requests, and about `NODE_BUDGET` expanded
 //! A* nodes, are solved per tick; when more are pending, the ones that have waited
 //! longest go first (`MoveState::wait`). Group members reuse the leader's path even when
-//! the goal is unreachable (they follow it to where it ends).
+//! the goal is unreachable (they follow it to where it ends), or a straight line when the
+//! leader's path is one (open ground). At most `SHARE_BUDGET` members of group moves are
+//! served per tick (whole groups; later groups wait a tick and stay groups).
 //!
 //! Path state lives in `UnitState::{path, path_idx, path_goal, repath_cooldown,
 //! stuck_ticks}` plus `UnitState::mv` (`MoveState`). A unit is moving while
@@ -44,10 +46,17 @@ pub const EMBARKED_SPEED: f32 = 0.8;
 /// At most this many path requests are solved per tick (the rest wait; the longest
 /// waiting are served first, see `MoveState::wait`).
 pub const MAX_SOLVES_PER_TICK: usize = 96;
-/// A* nodes individual solves may expand per tick (group leader solves count too).
-/// Further requests wait for the next tick. A path to an unreachable goal costs up to
-/// `pathfind::MAX_EXPANDED`, so without this a burst of them stalled the tick.
-pub const NODE_BUDGET: usize = 100_000;
+/// A* nodes individual solves may expand per tick (group leader solves and member
+/// derivations count too). Further requests wait for the next tick. A path to an
+/// unreachable goal costs up to `pathfind::MAX_EXPANDED`, so without this a burst of
+/// them stalled the tick; 20k nodes keep a busy battle tick within a few ms.
+pub const NODE_BUDGET: usize = 20_000;
+/// Group-move members whose paths may be derived from leader paths per tick. Whole
+/// groups beyond it keep their (group) requests for the next tick, so a burst of
+/// orders to many large armies is spread over a few ticks instead of stalling one.
+pub const SHARE_BUDGET: usize = 300;
+/// Node-equivalent work charged to `NODE_BUDGET` for one derived member path.
+const DERIVE_COST: usize = 8;
 /// Individual requests are solved in parallel chunks of this size; the budget is
 /// checked between chunks (a constant, so the outcome does not depend on thread count).
 const SOLVE_CHUNK: usize = 8;
@@ -320,7 +329,33 @@ fn solve_requests(defs: &Defs, world: &mut World, embark: &[bool]) {
     if cands.is_empty() {
         return;
     }
-    let groups = assign_groups(defs, world, &cands);
+    let mut groups = assign_groups(defs, world, &cands);
+    // Share at most SHARE_BUDGET members' paths this tick (whole groups, in order; the
+    // first sharing group always goes). Later groups keep their group requests and wait.
+    let mut deferred: Vec<usize> = Vec::new();
+    let mut members = 0usize;
+    groups.retain(|g| {
+        if g.len() < SHARE_MIN {
+            return true;
+        }
+        if members == 0 || members + g.len() <= SHARE_BUDGET {
+            members += g.len();
+            return true;
+        }
+        deferred.extend_from_slice(g);
+        false
+    });
+    if !deferred.is_empty() {
+        deferred.sort_unstable();
+        for &i in &deferred {
+            if let Some(u) = world.entities.by_index_mut(i).and_then(|e| e.unit.as_mut()) {
+                u.mv.group_request = true;
+                u.mv.group_speed = None;
+                u.mv.wait = u.mv.wait.saturating_add(1);
+            }
+        }
+        cands.retain(|i| deferred.binary_search(i).is_err());
+    }
     let (shared, mut spent) = share_group_paths(defs, world, embark, &groups);
     if !shared.is_empty() {
         cands.retain(|i| shared.binary_search(i).is_err());
@@ -515,7 +550,7 @@ fn share_group_paths(defs: &Defs, world: &mut World, embark: &[bool], groups: &[
     let reqs: Vec<PathRequest> = leaders.iter().map(|&(_, l)| path_request(defs, world, embark, l)).collect();
     let (results, counts): (Vec<Option<PathResult>>, Vec<usize>) =
         pathfind::solve_batch_counted(&world.map, &reqs, pathfind::MAX_EXPANDED).into_iter().unzip();
-    let spent = counts.iter().sum();
+    let spent: usize = counts.iter().sum();
 
     // members follow the leader's path (all the way, or as far as it got); a partial
     // path is never empty here: a leader already at the closest spot "ends" where it stands
@@ -530,7 +565,7 @@ fn share_group_paths(defs: &Defs, world: &mut World, embark: &[bool], groups: &[
         .collect();
     let mut jobs: Vec<(usize, usize)> = Vec::new(); // (member slot, leader index)
     for (k, &(g, l)) in leaders.iter().enumerate() {
-        let usable = partial_paths[k].is_some() || results[k].as_ref().map_or(false, |r| r.reached && r.waypoints.len() >= 2);
+        let usable = partial_paths[k].is_some() || results[k].as_ref().map_or(false, |r| r.reached && !r.waypoints.is_empty());
         if usable {
             jobs.extend(groups[g].iter().filter(|&&m| m != l).map(|&m| (m, k)));
         }
@@ -564,7 +599,7 @@ fn share_group_paths(defs: &Defs, world: &mut World, embark: &[bool], groups: &[
         done.push(l);
     }
     done.sort_unstable();
-    (done, spent)
+    (done, spent + jobs.len() * DERIVE_COST)
 }
 
 /// A groupmate's path when the group's goal is unreachable: follow the leader's partial

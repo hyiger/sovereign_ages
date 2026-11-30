@@ -15,6 +15,9 @@ crates/app   sovereign-app   native client: winit window, wgpu renderer (Metal o
   4. `production` → `behavior` → `movement` → `combat` → `economy` → `territory` → `fog`
   5. `world.refresh_mods` (recompute `Mods` for players flagged `mods_dirty`)
   6. `victory`, then `world.cleanup_dead`
+  7. rebuild `world.spatial` again, so between ticks (UI, next tick's AI and commands)
+     it describes the current state; it is not saved and `Game::load` rebuilds it the
+     same way, which keeps save → load → continue identical to an uninterrupted run
 * **Determinism**: no `HashMap` iteration in rules, no wall-clock, no thread
   races. Parallel work is computed read-only and applied sequentially in slot
   order. Randomness only from `world.rng` / `AiBrain::rng` (PCG32).

@@ -31,6 +31,9 @@
 //!   lies within the dock's work radius.
 //! * Trade routes pay only between two of the owner's constructed City Centers /
 //!   Markets (`is_trade_post`), and only Caravan-class units earn trade or rare gold.
+//! * A rare is worked while a caravan with `Order::WorkRare` stands within
+//!   `RARE_RANGE` of it (`worked_rare`); that one rule pays its gold and (via
+//!   `World::refresh_mods`) applies its effects, recomputed when the set changes.
 //! * Per player and resource, raw gathering is clamped to `mods.gather_cap / 60`
 //!   per second; trickle (`mods.income`), caravans, rares and
 //!   `knowledge_from_buildings` are not capped.
@@ -86,8 +89,8 @@ pub struct Market {
     /// Per player: smoothed per-minute raw gather rate before caps.
     #[serde(default)]
     pub raw_rate: Vec<Res>,
-    /// Per player bitsets (`rare_words` u64s each) of rare kinds worked by
-    /// `Order::WorkRare` units, used to flag `mods_dirty` when the set changes.
+    /// Per player bitsets (`rare_words` u64s each) of rare kinds currently worked
+    /// (`worked_rare`), used to flag `mods_dirty` when the set changes.
     #[serde(default)]
     pub rare_mask: Vec<u64>,
 }
@@ -547,6 +550,19 @@ fn rare_at(world: &World, tile: IVec2) -> Option<u8> {
     }
 }
 
+/// The rare a unit is working right now: a live, on-map Caravan-class unit with
+/// `Order::WorkRare` standing within `RARE_RANGE` of a rare deposit tile. This
+/// single rule decides both the gold (`update`) and the rare's effects
+/// (`World::refresh_mods`), and the economy flags `mods_dirty` whenever the set
+/// of rares it yields changes (a caravan arriving or leaving).
+pub fn worked_rare(defs: &Defs, world: &World, e: &Entity) -> Option<u8> {
+    let Some(Order::WorkRare { tile }) = e.unit.as_ref().map(|u| &u.order) else { return None };
+    if e.dead || !e.on_map() || !is_trader(defs, e) || tile_distance(e.pos, *tile) > RARE_RANGE {
+        return None;
+    }
+    rare_at(world, *tile)
+}
+
 /// Is a unit following a path (moving toward a waypoint)?
 #[inline]
 fn is_moving(e: &Entity) -> bool {
@@ -666,16 +682,12 @@ pub fn update(defs: &Defs, world: &mut World) {
         let pi = owner as usize;
         match e.kind {
             EntityKind::Unit(_) => {
-                let Some(Order::WorkRare { tile }) = e.unit.as_ref().map(|u| &u.order) else { continue };
-                let tile = *tile;
-                let Some(r) = rare_at(world, tile) else { continue };
-                // mirror World::refresh_mods: every unit with the order counts toward the worked set
+                // only caravans on the deposit earn its gold and grant its effects (DESIGN §2);
+                // the same rule as World::refresh_mods, so arrivals/departures flag mods dirty
+                let Some(r) = worked_rare(defs, world, e) else { continue };
                 mask[pi * words + r as usize / 64] |= 1u64 << (r % 64);
-                // only caravans earn gold from rares (DESIGN §2)
-                if !e.dead && e.on_map() && is_trader(defs, e) && tile_distance(e.pos, tile) <= RARE_RANGE {
-                    if let Some(rd) = defs.rares.get(r as usize) {
-                        extra[pi].gold += rd.gold_per_min.max(0.0) / 60.0 * dt;
-                    }
+                if let Some(rd) = defs.rares.get(r as usize) {
+                    extra[pi].gold += rd.gold_per_min.max(0.0) / 60.0 * dt;
                 }
             }
             EntityKind::Building(bt) => {

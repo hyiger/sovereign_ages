@@ -133,6 +133,7 @@ impl Game {
         world.territory.dirty = true;
         systems::territory::update(d, &mut world);
         systems::fog::update(d, &mut world);
+        world.rebuild_spatial(d);
 
         let ai = setup
             .players
@@ -211,6 +212,12 @@ impl Game {
         world.refresh_mods(d);
         systems::victory::update(d, world);
         world.cleanup_dead(d);
+
+        // 5. Leave the (unsaved) spatial index describing the state as it now is, so
+        //    everything that reads it between ticks — the UI, and the AI and command
+        //    application at the start of the next tick — gets the same answers in a
+        //    game loaded from a save (`Game::load` rebuilds it the same way).
+        world.rebuild_spatial(d);
     }
 
     /// Run `n` ticks (headless tests / fast-forward).
@@ -233,6 +240,9 @@ impl Game {
         g.defs = defs;
         let (w, h) = (g.world.map.w, g.world.map.h);
         g.world.spatial = SpatialGrid::new(w, h);
+        // the index is not saved: rebuild it exactly as `step` left it
+        let d = g.defs.clone();
+        g.world.rebuild_spatial(&d);
         Ok(g)
     }
 }

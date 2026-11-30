@@ -302,10 +302,12 @@ impl World {
         let m = &self.players[owner as usize].mods;
         let k = m.building_cost.get(bt.idx()).copied().unwrap_or(1.0);
         let mut c = defs.building(bt).cost * k;
-        // Each additional city costs more (keeps expansion a real decision).
+        // Each additional city costs more (keeps expansion a real decision):
+        // +25 % for every city already owned (foundations included), so the
+        // second city costs x1.25 and the third x1.5 (CONTENT.md §5).
         if defs.building(bt).is_city {
             let n = self.players[owner as usize].city_count as f32;
-            c = c * (1.0 + 0.25 * (n - 1.0).max(0.0));
+            c = c * (1.0 + 0.25 * n);
         }
         c.round()
     }
@@ -594,22 +596,19 @@ impl World {
                     }
                 }
             }
-            // rare resources currently worked (by WorkRare order)
+            // rare resources currently worked by a caravan standing on them (one rule
+            // shared with the economy, which flags `mods_dirty` when the set changes)
             let mut rares_worked: Vec<u8> = Vec::new();
             for e in self.entities.iter() {
-                if e.owner as usize == pi && !e.dead {
-                    let is_caravan = e.unit_type().map_or(false, |u| defs.unit(u).class == UnitClass::Caravan);
-                    if let Some(Order::WorkRare { tile }) = e.unit.as_ref().map(|u| &u.order) {
-                        if is_caravan && self.map.in_bounds(tile.x, tile.y) && e.pos.distance(Map::center(*tile)) <= 1.5 {
-                            if let Some(DepositKind::Rare(r)) = self.map.tile(tile.x, tile.y).deposit {
-                                if !rares_worked.contains(&r) {
-                                    rares_worked.push(r);
-                                }
-                            }
+                if e.owner as usize == pi {
+                    if let Some(r) = crate::systems::economy::worked_rare(defs, self, e) {
+                        if !rares_worked.contains(&r) {
+                            rares_worked.push(r);
                         }
                     }
                 }
             }
+            rares_worked.sort_unstable();
             for r in &rares_worked {
                 if let Some(rd) = defs.rares.get(*r as usize) {
                     extra.extend(rd.effects.iter());

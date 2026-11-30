@@ -18,8 +18,9 @@
 //! patch of ≥ 16 tiles 7–16 tiles away; ≥ 2 ore veins (with a 2×2 mine site)
 //! 8–18 tiles away; ≥ 1 rare 12–25 tiles away (when the data defines rares);
 //! on Islands/Archipelago/Lakes/Continental a coast within 22 tiles and a
-//! dock site there touching water with room for boats (≥ 24 tiles) and a fish
-//! shoal on that water within the dock's gather radius. All of it is reachable
+//! dock site inside the capital's starting borders (`dock_radius`, ~12 tiles:
+//! docks are own-territory buildings) touching water with room for boats
+//! (≥ 24 tiles) and a fish shoal on that water within the dock's gather radius. All of it is reachable
 //! by land from `s`. On land-connected kinds all starts are mutually reachable
 //! by land; on Islands/Archipelago no two starts share an island. The outer 2
 //! tiles are the kind's base terrain. Map-wide: ore veins are 2–4 tile
@@ -52,7 +53,7 @@ mod post;
 mod starts;
 
 pub use kinds::{describe, traits, KindTraits};
-pub use starts::{check_start, validate, StartCheck};
+pub use starts::{check_start, dock_radius, validate, StartCheck};
 
 use crate::defs::Defs;
 use crate::map::{Map, MapKind, MapSize};
