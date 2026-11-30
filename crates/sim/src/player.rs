@@ -182,6 +182,9 @@ impl PlayerState {
     }
 }
 
+/// Gather-rate bonus of computer players by difficulty (Easiest .. Toughest).
+pub const AI_GATHER_BONUS: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.15, 0.30];
+
 /// Derived, cached modifiers for a player. Rebuilt by `Mods::compute` whenever
 /// the sources change. All multipliers are 1.0 = unchanged.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -260,6 +263,10 @@ impl Mods {
     /// Rebuild from all effect sources. `extra` holds effects from standing
     /// buildings (wonders) and worked rares; techs, nation powers and the current
     /// government are read from `p` directly.
+    ///
+    /// Difficulty bonus (DESIGN.md §10): computer players at Tough / Toughest
+    /// gather every resource 15 % / 30 % faster (`AI_GATHER_BONUS`, added to the
+    /// gather-rate percentage before clamping; caps are unchanged).
     pub fn compute(defs: &Defs, p: &PlayerState, extra: &[&Effect]) -> Mods {
         let nu = defs.units.len();
         let nb = defs.buildings.len();
@@ -396,6 +403,13 @@ impl Mods {
                         m.specials.push(s.clone())
                     }
                 }
+            }
+        }
+
+        if let Controller::Ai { difficulty, .. } = p.controller {
+            let bonus = AI_GATHER_BONUS[difficulty as usize];
+            for r in rate_pct.iter_mut() {
+                *r += bonus;
             }
         }
 
