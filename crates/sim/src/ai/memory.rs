@@ -181,8 +181,4 @@ impl Memory {
         self.units.iter().any(|u| u.owner == owner)
     }
 
-    /// Total decayed weight of seen enemy military units.
-    pub fn seen_total(&self) -> f32 {
-        self.seen.iter().map(|s| s.1).sum()
-    }
 }

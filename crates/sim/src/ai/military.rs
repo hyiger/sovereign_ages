@@ -21,7 +21,7 @@ use super::build::toward_enemy;
 use super::view::{affords, Ctx, Job};
 use super::AiBrain;
 use crate::command::Command;
-use crate::defs::{ArmorClass, Domain, UnitClass, UnitStat};
+use crate::defs::{Domain, UnitClass, UnitStat};
 use crate::entity::EntityKind;
 use crate::ids::*;
 use crate::map::Map;
@@ -108,7 +108,7 @@ pub struct ArmyState {
 /// Equal-cost Lanchester ratio of unit `a` (ours) against enemy unit `e`.
 fn duel(ctx: &Ctx, a: UnitTypeId, e: UnitTypeId) -> f32 {
     let defs = ctx.defs;
-    let (ad, ed) = (defs.unit(a), defs.unit(e));
+    let ed = defs.unit(e);
     let stat = |ut: UnitTypeId, owner: PlayerId, s: UnitStat| ctx.world.unit_type_stat(defs, owner, ut, s);
     let dps = |x: UnitTypeId, xo: PlayerId, y: UnitTypeId, yo: PlayerId| -> f32 {
         let xd = defs.unit(x);
@@ -141,7 +141,6 @@ fn duel(ctx: &Ctx, a: UnitTypeId, e: UnitTypeId) -> f32 {
     let cost_e = ed.cost.total().max(10.0);
     let ra = dps(a, me, e, NEUTRAL) * stat(a, me, UnitStat::Hp) / (cost_a * cost_a);
     let re = dps(e, NEUTRAL, a, me) * ed.hp / (cost_e * cost_e);
-    let _ = ad;
     if re <= 1e-9 {
         return if ra > 0.0 { 4.0 } else { 1.0 };
     }
@@ -334,7 +333,7 @@ fn military_floor(ctx: &Ctx) -> u32 {
         return 0;
     }
     let goal = (14.0 + 3.0 * ctx.era() as f32) * ctx.prm.army_mult;
-    let per_sec = goal / (ctx.prm.first_attack.min(720.0) - t0).max(60.0);
+    let per_sec = goal / (ctx.prm.first_attack.clamp(420.0, 720.0) - t0).max(60.0);
     let cap = ctx.p.mods.pop_cap as f32 * 0.45;
     ((ctx.now - t0) * per_sec).min(cap).min(goal * 1.5) as u32
 }
@@ -1107,7 +1106,6 @@ fn assault(ctx: &mut Ctx, w: &mut Wave, fighters: &[usize], siege: &[usize], c: 
         ctx.push(Command::Attack { units: vec![id], target: pick, queue: false });
         ctx.mark(i);
     }
-    let _ = c;
 }
 
 fn leader_follow(ctx: &mut Ctx, c: Vec2, marching: bool) {
@@ -1359,5 +1357,4 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain, attention: bool) {
         navy(ctx, brain);
         scout(ctx, brain);
     }
-    let _ = ArmorClass::Infantry;
 }

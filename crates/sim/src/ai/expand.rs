@@ -68,9 +68,11 @@ fn site_score(ctx: &Ctx, o: IVec2, fp: (u8, u8), inp: &SiteInput) -> Option<f32>
     if r == 0 || (r != region && !embark) {
         return None;
     }
+    // room for farms (small islands make do with less)
+    let min_open = if ctx.map.water_frac > 0.25 { 40.0 } else { 110.0 };
     let open = ctx.map.open.around(o, fp, 7) as f32;
-    if open < 110.0 {
-        return None; // no room for farms
+    if open < min_open {
+        return None;
     }
     let forest = ctx.map.forest.around(o, fp, 11).min(70) as f32;
     let ore = ctx.map.ore.around(o, fp, 13).min(8) as f32;
@@ -78,7 +80,7 @@ fn site_score(ctx: &Ctx, o: IVec2, fp: (u8, u8), inp: &SiteInput) -> Option<f32>
     let rares = ctx.map.rare_tiles.iter().filter(|(t, _)| Map::center(*t).distance(c) < 16.0).count() as f32;
     let d_home = homes.iter().map(|h| h.distance(c)).fold(f32::INFINITY, f32::min);
     let d_foe = foes.iter().map(|f| f.distance(c)).fold(f32::INFINITY, f32::min);
-    let mut s = forest * 0.25 + ore * 2.5 + fish * 1.0 + rares * 4.0 + (open - 110.0).min(80.0) * 0.05;
+    let mut s = forest * 0.25 + ore * 2.5 + fish * 1.0 + rares * 4.0 + (open - min_open).min(80.0) * 0.05;
     if forest < 16.0 {
         s -= 10.0;
     }

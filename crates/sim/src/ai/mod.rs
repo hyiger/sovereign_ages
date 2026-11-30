@@ -13,28 +13,41 @@
 //!
 //! A think (every `Params::think_ticks`, 2.0 s at Easiest down to 0.4 s at
 //! Toughest, staggered per player) builds a `View` of everything the player
-//! owns and the enemies it can see, then runs the modules in a fixed order,
-//! sharing an envelope budget (`budget`: economy / tech / growth / army banks
-//! fed by shares of income, with `Ctx::hold` saving for the next era or city):
+//! owns and the enemies it can see, then runs the modules in a fixed order:
 //!
-//! 1. `memory` — enemy cities seen, enemy unit types seen (for counters).
-//! 2. `economy` — gatherer targets from the gather caps, idle workers,
-//!    rebalancing, workers / scholars / boats / caravans, trade and rares.
-//! 3. `research` — era advances, track and building techs, line upgrades,
-//!    governments.
-//! 4. `build` — construction wish list, placement (`place`), builders, repairs.
-//! 5. `expand` — new cities at good sites.
-//! 6. `military` — composition, training, defence, attack waves, raids, navy,
-//!    scouting, leader abilities.
-//! 7. market rebalancing.
+//! 1. `memory` — enemy cities and fighters seen (army estimates, unit types
+//!    for counters, defences met by earlier waves), plus late "scouting
+//!    reports" of enemy capitals so a lost scout never stalls the game.
+//! 2. `economy` — gatherer targets from the per-minute gather caps (never
+//!    more workers than a capped resource can use), idle workers, rebalancing.
+//! 3. `military::plan_composition` — counter analysis of the enemy units seen.
+//! 4. `budget` — envelope budgeting: income is split into economy / tech /
+//!    growth / army banks by personality- and situation-dependent shares; a
+//!    bank only fills up to its next unaffordable purchase (`Ctx::want`) and
+//!    can hold funds for a big goal (`Ctx::hold`: the next era, a city, an
+//!    obsolete line's upgrade), so no category starves the others.
+//! 5. `research` — era advances (as soon as `min_techs` and the tech bank
+//!    allow), track and building techs, line upgrades; then civilians
+//!    (workers, scholars, boats, caravans) from the economy bank.
+//! 6. `expand` — new cities at good sites (cached lattice search).
+//! 7. `research::government`, `build` — construction wish list, placement
+//!    (`place`), builders, unstaffed foundations, repairs.
+//! 8. caravans (trade routes, rares), army training, then `military::run`:
+//!    defence, attack waves (gather → march → regroup → assault/capture →
+//!    next city or retreat), Rusher raids, navy, scouting, the leader.
+//! 9. market rebalancing.
 //!
 //! Lower difficulties skip optional modules on some thinks (`Params::attention`),
-//! which models slower multitasking. Static map analysis (`maps::MapCache`) is
-//! computed once per brain and not serialized. Determinism: the brain's own
-//! `rng` is the only randomness; nothing iterates a hash map.
+//! use less of each gather cap, field smaller armies, follow counters less and
+//! attack later. Static map analysis (`maps::MapCache`) is computed once per
+//! brain and not serialized. Determinism: the brain's own `rng` is the only
+//! randomness; nothing iterates a hash map; the world is only read.
 //!
 //! Difficulty also changes the rules for the AI in one place: Tough and
 //! Toughest AIs gather 15 % / 30 % faster (`Mods::compute` in player.rs).
+//!
+//! Headless AI-vs-AI matches: `crates/sim/examples/autoplay.rs` (options in its
+//! header; prints a milestone table); tests in `crates/sim/tests/ai_*.rs`.
 
 mod budget;
 mod build;

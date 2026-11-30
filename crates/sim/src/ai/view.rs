@@ -497,21 +497,9 @@ impl<'a> Ctx<'a> {
         self.busy.get(ui).copied().unwrap_or(true)
     }
 
-    pub fn unit_ids(&self, idx: &[usize]) -> Vec<EntityId> {
-        idx.iter().map(|i| self.v.units[*i].id).collect()
-    }
-
     /// Current unit type of a line for this player.
     pub fn line_unit(&self, line: Option<UnitLineId>) -> Option<UnitTypeId> {
         line.and_then(|l| self.p.line_unit(self.defs, l))
-    }
-
-    pub fn tech(&self, id: &str) -> Option<TechId> {
-        self.defs.tech_id(id)
-    }
-
-    pub fn has_tech(&self, id: &str) -> bool {
-        self.tech(id).is_some_and(|t| self.p.has_tech(t))
     }
 
     /// Territory owner of a tile.

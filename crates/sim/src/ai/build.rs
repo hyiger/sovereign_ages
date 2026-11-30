@@ -28,6 +28,9 @@ pub struct BuildState {
     pub blocked: Vec<(BuildingTypeId, f32)>,
     /// No mine site inside our borders: a tower toward an ore vein is wanted.
     pub need_ore_border: bool,
+    /// No oil-well site inside our borders: a tower toward an oil seep is wanted.
+    #[serde(default)]
+    pub need_oil_border: bool,
     /// No dock site inside our borders: a tower toward the coast is wanted.
     #[serde(default)]
     pub need_coast_border: bool,
@@ -249,7 +252,11 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
             out.push(generic(r, 6.0, 1));
         }
     }
-    for (bt, min_era, prio) in [(ids.market, 1u8, 7.6), (ids.stable, 1, 5.5), (ids.workshop, 1, 5.2)] {
+    // a surplus to trade (or gold to spend) makes the market urgent
+    let res = ctx.p.res;
+    let surplus = res.food.max(res.timber).max(res.ore) > 400.0 || res.gold > 400.0;
+    let market_prio = if surplus { 8.7 } else { 7.6 };
+    for (bt, min_era, prio) in [(ids.market, 1u8, market_prio), (ids.stable, 1, 5.5), (ids.workshop, 1, 5.2)] {
         let Some(bt) = bt else { continue };
         if era >= min_era.max(ctx.defs.building(bt).era) && !has(Some(bt)) {
             out.push(generic(bt, prio, 2));
@@ -347,16 +354,20 @@ fn wishes(ctx: &Ctx, brain: &AiBrain) -> Vec<Wish> {
                 out.push(Wish { bt: tower, prio: 7.5, anchor, kind: SiteKind::Guard, r_max: 7, builders: 1, critical: brain.army.needs_water });
             }
         }
-        if brain.build.need_ore_border && ctx.v.count(Some(tower)) < 3 {
-            // push borders toward the nearest ore vein outside our land
-            if let Some(t) = ctx
-                .map
-                .ore_tiles
-                .iter()
-                .filter(|t| ctx.owner(**t) == NEUTRAL && Map::center(**t).distance(home_pos) < 26.0)
-                .min_by(|a, b| Map::center(**a).distance(home_pos).total_cmp(&Map::center(**b).distance(home_pos)))
+        // push borders toward the nearest ore vein / oil seep outside our land
+        for (flag, tiles, max_towers) in [
+            (brain.build.need_ore_border, &ctx.map.ore_tiles, 3usize),
+            (brain.build.need_oil_border, &ctx.map.oil_tiles, 5),
+        ] {
+            if !flag || ctx.v.count(Some(tower)) >= max_towers {
+                continue;
+            }
+            let near = ctx.v.cities.iter().map(|&c| ctx.v.blds[c].pos).flat_map(|c| tiles.iter().map(move |t| (c, *t)));
+            if let Some((c, t)) = near
+                .filter(|(c, t)| ctx.owner(*t) == NEUTRAL && Map::center(*t).distance(*c) < 26.0)
+                .min_by(|a, b| Map::center(a.1).distance(a.0).total_cmp(&Map::center(b.1).distance(b.0)))
             {
-                let anchor = home_pos + (Map::center(*t) - home_pos) * 0.8;
+                let anchor = c + (Map::center(t) - c) * 0.8;
                 out.push(Wish { bt: tower, prio: 7.0, anchor, kind: SiteKind::Guard, r_max: 7, builders: 1, critical: false });
             }
         }
@@ -450,8 +461,14 @@ pub fn run(ctx: &mut Ctx, brain: &mut AiBrain) {
             if Some(w.bt) == ctx.ids.dock {
                 brain.build.need_coast_border = true;
             }
+            if Some(w.bt) == ctx.ids.well {
+                brain.build.need_oil_border = true;
+            }
             continue;
         };
+        if Some(w.bt) == ctx.ids.well {
+            brain.build.need_oil_border = false;
+        }
         if Some(w.bt) == ctx.ids.mine {
             brain.build.need_ore_border = false;
         }

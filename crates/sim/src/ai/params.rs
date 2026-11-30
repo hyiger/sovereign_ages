@@ -133,7 +133,6 @@ impl Params {
         let base = T[(era as usize).min(7)];
         let k = match self.personality {
             Personality::Builder | Personality::Expansionist => base + base / 3,
-            Personality::Rusher => base.saturating_sub(1),
             _ => base,
         };
         if self.difficulty <= Difficulty::Easy {

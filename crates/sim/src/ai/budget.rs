@@ -38,6 +38,9 @@ pub struct Banks {
     pub goal: [Res; CATS],
 }
 
+/// Seconds during which the Rusher favours its army over research.
+const RUSH_WINDOW: f32 = 900.0;
+
 /// Is growth (a city or a wonder) being saved for?
 pub fn want_city(ctx: &Ctx) -> bool {
     let p = ctx.p;
@@ -63,9 +66,12 @@ fn shares(ctx: &Ctx, below_floor: bool, army_full: bool) -> [f32; CATS] {
     } else {
         0.2
     };
+    // the Rusher's early-aggression window ends after a quarter hour: then it techs up
+    let rush = pers == Personality::Rusher && ctx.now < RUSH_WINDOW;
     let mut tech: f32 = match pers {
         Personality::Builder => 0.36,
-        Personality::Rusher => 0.24,
+        Personality::Rusher if rush => 0.24,
+        Personality::Rusher => 0.31,
         _ => 0.30,
     };
     let mut grow: f32 = 0.0;
@@ -85,7 +91,8 @@ fn shares(ctx: &Ctx, below_floor: bool, army_full: bool) -> [f32; CATS] {
         grow += 0.12;
     }
     let mut mil: f32 = match pers {
-        Personality::Rusher => 0.30,
+        Personality::Rusher if rush => 0.30,
+        Personality::Rusher => 0.24,
         Personality::Builder => 0.18,
         _ => 0.22,
     };
@@ -151,7 +158,17 @@ pub fn refill(ctx: &mut Ctx, brain: &mut AiBrain, below_floor: bool, army_full: 
     }
     ctx.bank = banks;
     ctx.free = free;
+    // survival reserve: without a lumber camp, timber only returns through the
+    // economy, so the other categories may not spend the last of it
+    if ctx.v.count(ctx.ids.camp) == 0 && ctx.v.workers.len() > 0 {
+        for c in [Cat::Tech, Cat::Grow, Cat::Mil] {
+            ctx.hold[c as usize].timber = ctx.hold[c as usize].timber.max(SURVIVAL_TIMBER);
+        }
+    }
 }
+
+/// Timber kept for a lumber camp (and a farm) while the player has no camp.
+const SURVIVAL_TIMBER: f32 = 100.0;
 
 /// Write the banks (and this think's goals) back after the think.
 pub fn store(ctx: &Ctx, brain: &mut AiBrain) {
@@ -239,7 +256,9 @@ impl<'a> Ctx<'a> {
 
     /// Army funds under attack: its own bank and the pool (the army's share is raised meanwhile).
     pub fn war_funds(&self) -> Res {
-        self.bank[Cat::Mil as usize] + self.free
+        let mut f = self.bank[Cat::Mil as usize] + self.free;
+        f.timber -= self.hold[Cat::Mil as usize].timber.min(SURVIVAL_TIMBER);
+        f
     }
 
     pub fn buy_war(&mut self, cost: Res) {

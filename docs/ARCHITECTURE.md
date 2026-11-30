@@ -87,7 +87,9 @@ Cross-module calls (contract):
 ## Verifying
 
 ```
-cargo test -p sovereign-sim                       # rules + data validation
+cargo test -p sovereign-sim --release             # rules + data validation + headless AI matches (tests/ai_*.rs)
+cargo run --release -p sovereign-sim --example autoplay -- --players 4 --minutes 30 --difficulties hard,easy
+                                                  # AI-vs-AI matches with a milestone table (--profile-ai, --detail)
 cargo run -p sovereign-app -- --screenshot shot.png --ticks 600 --spectate --reveal
 cargo check -p sovereign-app --target aarch64-apple-darwin   # macOS type-check
 ```

@@ -68,7 +68,12 @@ pub fn compute_targets(ctx: &mut Ctx) {
     let eff = if camps.is_empty() { 0.9 } else { (camps.iter().sum::<f32>() / camps.len() as f32).clamp(0.5, 1.0) };
     need[1] = ceil_div(mods.gather_cap[1] * 0.97, ctx.worker_rate(Resource::Timber) * eff);
     need[2] = ceil_div(mods.gather_cap[2] * 0.97, ctx.worker_rate(Resource::Ore));
-    if wells_possible(ctx) && !ctx.map.oil_tiles.is_empty() {
+    // oil only counts where a well can stand: in our land or near one of our cities
+    let oil_near = ctx.map.oil_tiles.iter().any(|t| {
+        let o = ctx.owner(*t);
+        o == ctx.me || (o == crate::ids::NEUTRAL && ctx.v.cities.iter().any(|&c| ctx.v.blds[c].pos.distance(crate::map::Map::center(*t)) < 22.0))
+    });
+    if wells_possible(ctx) && oil_near {
         need[5] = ceil_div(mods.gather_cap[5] * 0.97, ctx.worker_rate(Resource::Fuel));
     }
     // ore matters little before the Bronze Era (no ore costs for workers/farms/camps)
@@ -120,12 +125,24 @@ pub fn compute_targets(ctx: &mut Ctx) {
     let econ_pop = (ctx.p.mods.pop_cap as f32 * share) as usize;
     let others = tg.scholars + tg.boats + tg.caravans;
     let limit = (table as usize).min(econ_pop.saturating_sub(others)).max(6);
-    let total = sum.min(limit);
+    // workers we already own are always put to use (they are paid for)
+    let total = sum.min(limit.max(ctx.v.workers.len()));
     tg.total_workers = total;
     if sum > 0 {
+        // scaled down evenly, food weighted up: every purchase needs it
+        let wt = |r: Resource| match r {
+            Resource::Food => 1.4,
+            Resource::Timber => 1.1,
+            _ => 0.8,
+        };
+        let wsum: f32 = WORKER_RES.iter().map(|&r| need[r.idx()] as f32 * wt(r)).sum();
         let mut acc = 0usize;
         for r in WORKER_RES {
-            let k = need[r.idx()] * total / sum;
+            let k = if total >= sum {
+                need[r.idx()]
+            } else {
+                ((need[r.idx()] as f32 * wt(r) / wsum.max(1e-3) * total as f32) as usize).min(need[r.idx()])
+            };
             tg.workers[r.idx()] = k;
             acc += k;
         }
