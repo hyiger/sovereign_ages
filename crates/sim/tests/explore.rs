@@ -225,6 +225,25 @@ fn land_unit_on_an_island_finishes_when_its_island_is_explored() {
     assert_eq!(finished_events(&p, s).len(), 1);
 }
 
+#[test]
+fn aircraft_explore_over_land_and_sea() {
+    let mut p = game(MapKind::Islands, MapSize::Small, 32);
+    let d = p.d();
+    let plane = p.g.world.spawn_unit(&d, 0, p.unit_type("fighter"), p.pos(p.capital()) + Vec2::new(3.0, 3.0));
+    let start = fog::explored_frac(p.w(), 0);
+    p.cmd(Command::Explore { units: vec![plane], queue: false });
+    let mut over_water = 0;
+    for _ in 0..(60 * d.rules.ticks_per_second) {
+        for (_, t, fresh) in step_watch(&mut p, &[plane]) {
+            assert!(fresh);
+            over_water += p.w().map.tile(t.x, t.y).terrain.is_water() as u32;
+        }
+    }
+    let now = fog::explored_frac(p.w(), 0);
+    assert!(over_water > 0, "an aircraft also heads out over the sea");
+    assert!(now > start + 0.1, "explored {start:.2} -> {now:.2} in a minute of flying");
+}
+
 /// With a dock the owner's land units may cross water on transports (movement
 /// auto-embarks them when that is shorter), but exploring still only targets land
 /// the unit can walk to: it never sets off across the sea, never loops, and still

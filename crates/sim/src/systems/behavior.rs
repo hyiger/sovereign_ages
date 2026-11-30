@@ -1025,15 +1025,20 @@ fn do_explore(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2
         }
     };
     let Some(reason) = reason else { return };
-    if reason == Repick::Failed {
-        let u = world.entities.get_mut(id).unwrap().u_mut();
-        let moved = u.bh.pick_pos.is_none_or(|p| p.distance(pos) >= EXPLORE_PROGRESS);
-        u.bh.fails = if moved { 0 } else { u.bh.fails.saturating_add(1) };
-        if u.bh.fails >= EXPLORE_MAX_FAILS {
-            // nowhere it can get to: stop instead of re-planning in place forever
-            finish_explore(world, id, None, picks);
-            return;
+    // picks in a row whose walk got nowhere (stored only once a pick really runs, so a
+    // pick deferred by the tick budget is not counted again on the next tick)
+    let fails = {
+        let bh = &ent(world, id).u().bh;
+        match reason {
+            Repick::Failed if bh.pick_pos.is_some_and(|p| p.distance(pos) < EXPLORE_PROGRESS) => bh.fails.saturating_add(1),
+            Repick::Failed | Repick::Seen => 0,
+            Repick::Fresh | Repick::Hit => bh.fails,
         }
+    };
+    if fails >= EXPLORE_MAX_FAILS {
+        // nowhere it can get to: stop instead of re-planning in place forever
+        finish_explore(world, id, None, picks);
+        return;
     }
     let heading = target.map(|t| (Map::center(t) - pos).normalize_or_zero()).filter(|h| h.length_squared() > 0.5);
     match explore::pick(defs, world, id, heading, budget) {
@@ -1043,11 +1048,9 @@ fn do_explore(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2
             let u = world.entities.get_mut(id).unwrap().u_mut();
             u.bh.pick_pos = Some(pos);
             u.bh.wait = 0.0;
+            u.bh.fails = fails;
             if reason == Repick::Hit {
                 u.bh.cooldown = EXPLORE_FLEE_COOLDOWN;
-            }
-            if reason == Repick::Seen {
-                u.bh.fails = 0;
             }
             movement::set_destination(world, id, Map::center(t));
         }
