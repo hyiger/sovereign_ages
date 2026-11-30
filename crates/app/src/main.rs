@@ -19,8 +19,18 @@
 //! showcase (every unit/building model in a test world; fog unless --reveal),
 //! stress (1600 units of 8 players; SOVEREIGN_RENDER_STATS=1 prints timings).
 //! --cam X,Y,DIST[,YAW_DEG] sets the camera for screenshots.
+//!
+//!   sovereign-ages --render-audio DIR [--match-minutes M] [--seed S]
+//!                                       synthesize every sound effect and a 30 s
+//!                                       battle mix into DIR as WAV files, with a
+//!                                       report (no audio device needed); with
+//!                                       --match-minutes also an AI-vs-AI match
+//!   sovereign-ages --render-music DIR [--seed S]
+//!                                       render the generative score's test suite
+//!                                       to WAV files in DIR, print measurements, exit
 
 mod app;
+mod audio;
 mod camera;
 mod client;
 mod flows;
@@ -47,6 +57,8 @@ struct Args {
     cam: Option<Vec<f32>>,
     load: Option<String>,
     flow: Option<String>,
+    render_audio: Option<String>,
+    match_minutes: f32,
 }
 
 fn parse_pair(v: &str, sep: char) -> Option<(f32, f32)> {
@@ -55,12 +67,14 @@ fn parse_pair(v: &str, sep: char) -> Option<(f32, f32)> {
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into(), scene_given: false, mouse: None, ui_scale: None, cam: None, flow: None, load: None };
+    let mut a = Args { screenshot: None, ticks: 0, size: (1600, 900), seed: 1, spectate: false, reveal: false, scene: "game".into(), scene_given: false, mouse: None, ui_scale: None, cam: None, flow: None, load: None, render_audio: None, match_minutes: 0.0 };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--screenshot" => a.screenshot = it.next(),
             "--flow" => a.flow = it.next(),
+            "--render-audio" => a.render_audio = it.next(),
+            "--match-minutes" => a.match_minutes = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             "--ticks" => a.ticks = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--seed" => a.seed = it.next().and_then(|v| v.parse().ok()).unwrap_or(1),
             "--spectate" => a.spectate = true,
@@ -281,6 +295,16 @@ fn apply_render_scene(client: &mut client::Client, args: &Args, showcase: &Optio
 }
 
 fn main() {
+    if let Some(i) = std::env::args().position(|a| a == "--render-music") {
+        let argv: Vec<String> = std::env::args().collect();
+        let dir = argv.get(i + 1).cloned().unwrap_or_else(|| "music-renders".into());
+        let seed = argv.iter().position(|a| a == "--seed").and_then(|k| argv.get(k + 1)).and_then(|v| v.parse().ok()).unwrap_or(1);
+        if let Err(e) = audio::music::offline::render_suite(std::path::Path::new(&dir), seed) {
+            eprintln!("render-music: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let args = parse_args();
     if let Some(dir) = args.flow.clone() {
         let out = std::path::PathBuf::from(dir);
@@ -297,6 +321,13 @@ fn main() {
         return;
     }
     let mut defs = Arc::new(sovereign_sim::data::load_embedded());
+    if let Some(dir) = &args.render_audio {
+        if let Err(e) = audio::offline::run(std::path::Path::new(dir), defs, args.match_minutes, args.seed) {
+            eprintln!("[audio] {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let showcase = match args.scene.as_str() {
         "showcase" => Some(render::showcase::build(&defs, !args.reveal)),
         "stress" => Some(render::showcase::build_stress(&defs)),

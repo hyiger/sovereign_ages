@@ -390,6 +390,11 @@ pub fn menu_button_primary(ui: &mut Ui, text: &str, width: f32, enabled: bool) -
 
 fn menu_button_impl(ui: &mut Ui, text: &str, width: f32, enabled: bool, primary: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 40.0), if enabled { Sense::click() } else { Sense::hover() });
+    // a primary button confirms; egui's click event carries this to the audio engine
+    resp.widget_info(|| egui::WidgetInfo::labeled(if primary { egui::Role::DefaultButton } else { egui::Role::Button }, enabled, text));
+    if enabled && resp.hovered() {
+        crate::audio::hover(resp.id);
+    }
     tag(ui.ctx(), text, rect);
     let p = ui.painter();
     let hovered = enabled && resp.hovered();

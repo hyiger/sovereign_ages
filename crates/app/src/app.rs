@@ -6,6 +6,7 @@
 //! toggle fullscreen; a hidden (occluded/minimised) window stops redrawing and
 //! pauses the match until it is shown again.
 
+use crate::audio::Audio;
 use crate::client::Client;
 use crate::gpu::Gpu;
 use crate::render::{EguiFrame, Renderer};
@@ -33,19 +34,28 @@ struct Running {
 pub struct App {
     client: Client,
     running: Option<Running>,
+    audio: Audio,
 }
 
 impl App {
-    pub fn new(client: Client) -> App {
-        App { client, running: None }
+    pub fn new(client: Client, audio: Audio) -> App {
+        App { client, running: None, audio }
     }
 }
 
-pub fn run(client: Client) {
+pub fn run(mut client: Client) {
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App::new(client);
+    if client.settings.music_seed == 0 {
+        // first launch: pick the score's theme once and remember it
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+        client.settings.music_seed = t.max(1);
+        client.settings.save();
+    }
+    let audio = Audio::start(client.settings.music_seed);
+    let mut app = App::new(client, audio);
     event_loop.run_app(&mut app).expect("run app");
+    app.audio.shutdown();
 }
 
 impl ApplicationHandler for App {
@@ -87,7 +97,9 @@ impl ApplicationHandler for App {
         self.client.on_event(&event, resp.consumed);
         match event {
             WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Focused(focused) => self.audio.set_focused(focused),
             WindowEvent::Occluded(occluded) => {
+                self.audio.set_occluded(occluded);
                 r.occluded = occluded;
                 // pause the match while nobody can see it (resumes when shown)
                 self.client.set_occluded(occluded);
@@ -134,6 +146,7 @@ impl ApplicationHandler for App {
                 let raw = r.egui_state.take_egui_input(&r.window);
                 let client = &mut self.client;
                 let out = r.egui_ctx.run_pass(raw, |ctx| client.ui(ctx));
+                self.audio.frame(&self.client, &out.platform_output, dt);
                 if std::mem::take(&mut self.client.toggle_fullscreen) {
                     let full = r.window.fullscreen().is_some();
                     r.window.set_fullscreen(if full { None } else { Some(Fullscreen::Borderless(None)) });
@@ -162,6 +175,7 @@ impl ApplicationHandler for App {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         self.client.on_exit();
+        self.audio.shutdown();
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {

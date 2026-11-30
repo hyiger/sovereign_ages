@@ -430,6 +430,7 @@ pub fn apply_targeting(defs: &Defs, s: &mut Session, target: Option<EntityId>, g
                         return;
                     }
                 } else {
+                    crate::audio::cue(crate::audio::Cue::PlaceBlocked);
                     return; // invalid site: stay in placement mode
                 }
             }
