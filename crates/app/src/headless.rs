@@ -61,6 +61,19 @@ impl Headless {
         );
     }
 
+    /// Render one UI-only frame (no 3D scene) drawn by `ui`, e.g. a menu or the
+    /// campaign map. Like `frame`, render 2-3 times before capturing.
+    pub fn frame_ui(&mut self, mut ui: impl FnMut(&egui::Context)) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.w as f32, self.h as f32))),
+            ..Default::default()
+        };
+        let out = self.egui_ctx.run_pass(raw, |ctx| ui(ctx));
+        let primitives = self.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
+        let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
+        self.renderer.render(&self.gpu, &view, None, EguiFrame { primitives, textures: out.textures_delta, pixels_per_point: out.pixels_per_point });
+    }
+
     /// Read back the last frame and write it as a PNG.
     pub fn save_png(&self, path: &str) -> std::io::Result<()> {
         let bpr_unpadded = self.w * 4;

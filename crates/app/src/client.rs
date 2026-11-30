@@ -184,6 +184,8 @@ impl Client {
         self.start_match(setup, viewer);
         if let Some(s) = self.session.as_mut() {
             s.campaign_battle = true;
+            // forts beside capitals, era head starts and other campaign-card effects
+            sovereign_sim::campaign::apply_battle_scenario(&self.defs, &mut s.game.world);
         }
     }
 

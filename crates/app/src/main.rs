@@ -185,6 +185,57 @@ fn scripted_match_state(client: &mut client::Client, scene: &str) {
     }
 }
 
+/// Grand Campaign screenshot scenes (`--ticks N` = campaign turns auto-played first):
+///   campaign-zoom     the map zoomed in on the player's main army
+///   campaign-battle   battle dialog for an attack
+///   campaign-report   result dialog after winning that battle in real time
+///   campaign-fight    the real-time battle generated for that attack
+///   campaign-demo     strategic map after N auto-played turns (also checks save/load)
+/// Returns true when the screenshot was written.
+fn campaign_screenshot(client: &mut client::Client, args: &Args, h: &mut headless::Headless, path: &str) -> bool {
+    use ui::campaign::{CampaignAction, CampaignScreen};
+    let defs = client.defs.clone();
+    let mut screen = CampaignScreen::new(&defs, args.seed);
+    screen.demo(&defs, args.ticks as u32, !matches!(args.scene.as_str(), "campaign-demo" | "campaign-zoom"));
+    match args.scene.as_str() {
+        "campaign-demo" => {
+            let save = screen.save_string().expect("save campaign");
+            let reloaded = CampaignScreen::load(&defs, &save).expect("load campaign");
+            assert_eq!(reloaded.save_string().as_deref(), Some(save.as_str()), "campaign save/load round trip");
+        }
+        "campaign-zoom" => {
+            let c = &screen.campaign;
+            let p = c.armies_of(sovereign_sim::campaign::HUMAN).max_by_key(|a| a.troops.total()).map_or(c.human().capital, |a| a.province);
+            screen.focus(p, 2.6);
+        }
+        "campaign-report" | "campaign-fight" => {
+            if let Some(CampaignAction::StartBattle { mut setup, viewer }) = screen.start_pending_battle(&defs) {
+                if args.scene == "campaign-fight" {
+                    setup.reveal_map = args.reveal;
+                    client.start_match(setup, viewer);
+                    if let Some(s) = client.session.as_mut() {
+                        sovereign_sim::campaign::apply_battle_scenario(&defs, &mut s.game.world);
+                        s.game.run_ticks(1);
+                    }
+                    return false;
+                } else {
+                    // campaign battles put each slot on its own team
+                    screen.battle_finished(Some(viewer), viewer);
+                }
+            }
+        }
+        _ => {}
+    }
+    for _ in 0..12 {
+        h.frame_ui(|ctx| {
+            let _ = screen.show(ctx, &defs);
+        });
+    }
+    h.save_png(path).expect("write screenshot");
+    eprintln!("[headless] wrote {path}");
+    true
+}
+
 /// Replace the running match with a renderer test scene, and apply `--cam`.
 fn apply_render_scene(client: &mut client::Client, args: &Args, showcase: &Option<render::showcase::Showcase>) {
     if let Some(sc) = showcase {
@@ -228,9 +279,17 @@ fn main() {
         if let Some(k) = args.ui_scale {
             client.settings.ui_scale = k;
         }
-        setup_scene(&mut client, &args);
-        apply_render_scene(&mut client, &args, &showcase);
         let mut h = headless::Headless::new(args.size.0, args.size.1);
+        if args.scene.starts_with("campaign-") {
+            if campaign_screenshot(&mut client, &args, &mut h, &path) {
+                return;
+            }
+            // campaign-fight: the battle is running in the client session
+            client.mode = client::Screen::InGame;
+        } else {
+            setup_scene(&mut client, &args);
+            apply_render_scene(&mut client, &args, &showcase);
+        }
         if let Some(sc) = &showcase {
             h.renderer.overrides.placement = sc.ghost;
             h.renderer.overrides.hovered = sc.hovered;
