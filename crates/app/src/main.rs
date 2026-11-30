@@ -17,6 +17,9 @@
 //!   sovereign-ages --render-audio DIR   synthesize every sound effect and a 30 s
 //!                                       battle mix into DIR as WAV files, with a
 //!                                       report (no audio device needed)
+//!   sovereign-ages --render-music DIR [--seed S]
+//!                                       render the generative score's test suite
+//!                                       to WAV files in DIR, print measurements, exit
 
 mod app;
 mod audio;
@@ -275,6 +278,16 @@ fn apply_render_scene(client: &mut client::Client, args: &Args, showcase: &Optio
 }
 
 fn main() {
+    if let Some(i) = std::env::args().position(|a| a == "--render-music") {
+        let argv: Vec<String> = std::env::args().collect();
+        let dir = argv.get(i + 1).cloned().unwrap_or_else(|| "music-renders".into());
+        let seed = argv.iter().position(|a| a == "--seed").and_then(|k| argv.get(k + 1)).and_then(|v| v.parse().ok()).unwrap_or(1);
+        if let Err(e) = audio::music::offline::render_suite(std::path::Path::new(&dir), seed) {
+            eprintln!("render-music: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let args = parse_args();
     let mut defs = Arc::new(sovereign_sim::data::load_embedded());
     if let Some(dir) = &args.render_audio {

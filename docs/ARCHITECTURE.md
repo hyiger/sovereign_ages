@@ -81,7 +81,8 @@ director.rs  what plays: events → sounds, spatial placement, fog, voice limits
 sfx/         the effect catalog (Sfx table) and synthesis recipes, built into a Bank
 dsp.rs       synthesis building blocks (filters, modal resonators, FM, Karplus-Strong, FDN reverb…)
 mixer.rs     the real-time mixer (runs in the audio callback)
-music.rs     MusicPlayer: the generative score (contract below)
+music.rs     MusicPlayer: the generative score (contract below; music/ holds
+             composer, theory, palette, voices, reverb; see MUSIC.md)
 backend.rs   output device: cpal/Core Audio on macOS, null backend elsewhere
 ring.rs      lock-free single-producer/single-consumer ring
 offline.rs   --render-audio: WAV export, battle mix, checks, timing
@@ -135,6 +136,10 @@ MusicPlayer::new(sample_rate, seed)       // may allocate; called off the audio 
 set_scene / set_era(0..=7) / set_intensity(0..1)   // real-time safe, changes are gradual
 render(&mut self, out: &mut [f32])        // interleaved stereo, ADDS into out, no allocation
 ```
+
+The score itself (composition, eras, intensity layers, transitions, tuning
+knobs and measurements) is documented in [MUSIC.md](MUSIC.md);
+`sovereign-ages --render-music DIR [--seed S]` renders its WAV test suite.
 
 **Adding a sound.**
 1. Add a row to `sfx_table!` in `sfx/mod.rs`: name, variations, bus, level (dB),
