@@ -27,7 +27,7 @@ use crate::ids::*;
 use crate::map::Map;
 use crate::res::Res;
 use crate::setup::{Difficulty, Personality};
-use crate::systems::{fog, movement, production};
+use crate::systems::{movement, production};
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +97,9 @@ pub struct ArmyState {
     pub scout_plan: Vec<Vec2>,
     pub scout_i: usize,
     pub last_scout_train: f32,
+    /// Game time the scout was last sent exploring on its own (`Command::Explore`).
+    #[serde(default)]
+    pub explore_at: Option<f32>,
     pub rally: Option<Vec2>,
     /// Military buildings whose rally point was set to `rally`.
     pub rallied: Vec<EntityId>,
@@ -1429,11 +1432,15 @@ pub fn navy(ctx: &mut Ctx, brain: &mut AiBrain) {
     }
 }
 
-/// Scouting: a ring around home, then far points, then the nearest unexplored area.
+/// Scouting: a ring around home, then far points, then exploring on its own
+/// (`Command::Explore`: it comes home when nothing reachable is left; asked again
+/// at most every `EXPLORE_RETRY` s). An exploring scout is still sent home when hurt
+/// and to look at stale enemy cities.
 pub fn scout(ctx: &mut Ctx, brain: &mut AiBrain) {
     let Some(&si) = ctx.v.scouts.first() else { return };
     let u = &ctx.v.units[si];
-    if ctx.is_busy(si) || !matches!(u.job, Job::Idle) {
+    let exploring = u.job == Job::Explore;
+    if ctx.is_busy(si) || !(u.job == Job::Idle || exploring) {
         return;
     }
     let Some(home) = ctx.v.home(ctx.p).map(|b| b.pos) else { return };
@@ -1457,7 +1464,7 @@ pub fn scout(ctx: &mut Ctx, brain: &mut AiBrain) {
         brain.army.scout_plan = plan;
         brain.army.scout_i = 0;
     }
-    let pos = u.pos;
+    let id = u.id;
     // before an attack (or once the first ring is done), look at the nearest
     // enemy city we know only from reports or have not seen for a while
     if ctx.now > ctx.prm.first_attack - 240.0 || brain.army.scout_i >= 6 {
@@ -1474,6 +1481,9 @@ pub fn scout(ctx: &mut Ctx, brain: &mut AiBrain) {
             return;
         }
     }
+    if exploring {
+        return;
+    }
     while brain.army.scout_i < brain.army.scout_plan.len() {
         let p = brain.army.scout_plan[brain.army.scout_i];
         brain.army.scout_i += 1;
@@ -1482,10 +1492,18 @@ pub fn scout(ctx: &mut Ctx, brain: &mut AiBrain) {
             return;
         }
     }
-    if let Some(t) = fog::nearest_unexplored(ctx.world, ctx.me, pos) {
-        order_move(ctx, &[si], Map::center(t), false, 3.0);
+    // the plan is done: explore on its own (it avoids known towers and comes home
+    // when everything it can reach is seen; that is final, so it is asked rarely)
+    if brain.army.explore_at.is_none_or(|t| ctx.now - t >= EXPLORE_RETRY) {
+        brain.army.explore_at = Some(ctx.now);
+        ctx.mark(si);
+        ctx.push(Command::Explore { units: vec![id], queue: false });
     }
 }
+
+/// Seconds between explore orders to the scout (after one ended, nothing new is
+/// usually left: the next order would only confirm it).
+const EXPLORE_RETRY: f32 = 180.0;
 
 /// Home units that chased raiders into enemy land come back before the enemy's
 /// towers and army pick them off one by one (waves and raids are exempt).

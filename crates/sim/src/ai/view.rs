@@ -101,6 +101,8 @@ pub enum Job {
     Garrisoned(EntityId),
     Trade(EntityId, EntityId),
     Rare(IVec2),
+    /// Scouting on its own (`Order::Explore`).
+    Explore,
     Other,
 }
 
@@ -259,6 +261,7 @@ impl View {
                         (Order::Attack { .. }, _) | (Order::Capture { .. }, _) => Job::Fight,
                         (Order::Trade { from, to, .. }, _) => Job::Trade(*from, *to),
                         (Order::WorkRare { tile }, _) => Job::Rare(*tile),
+                        (Order::Explore { .. }, _) => Job::Explore,
                         _ => Job::Other,
                     };
                     match job {
