@@ -764,6 +764,105 @@ fn a_newly_seen_tower_across_the_way_makes_the_scout_replan() {
     assert!(p.alive(tower));
 }
 
+/// The point `dist` tiles further along the unit's path.
+fn along_path(p: &Pilot, id: EntityId, dist: f32) -> Vec2 {
+    let u = p.e(id).u();
+    let (mut a, mut left) = (p.pos(id), dist);
+    for &b in &u.path[u.path_idx..] {
+        let len = a.distance(b);
+        if len >= left {
+            return a + (b - a) * (left / len);
+        }
+        left -= len;
+        a = b;
+    }
+    a
+}
+
+/// Three enemy (player 1) spearmen that keep still and do not attack, around `at`.
+fn idle_spearmen(p: &mut Pilot, at: Vec2) -> Vec<EntityId> {
+    let d = p.d();
+    let ut = p.unit_type("spearman");
+    let ids: Vec<EntityId> = [Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)]
+        .iter()
+        .map(|o| {
+            let q = walkable_near(p.w(), at + *o);
+            p.g.world.spawn_unit(&d, 1, ut, q)
+        })
+        .collect();
+    p.cmd_as(1, Command::SetStance { units: ids.clone(), stance: Stance::Passive });
+    fog::recompute(&d, &mut p.g.world);
+    ids
+}
+
+/// The scout keeps out of the spearmen's danger zones for `secs` and takes no hit.
+fn keeps_clear_of(p: &mut Pilot, s: EntityId, army: &[EntityId], secs: f32) {
+    let d = p.d();
+    let zones: Vec<explore::Threat> = explore::threats(&d, p.w(), 0).into_iter().filter(|t| army.iter().any(|a| p.pos(*a) == t.pos)).collect();
+    assert_eq!(zones.len(), army.len(), "every spearman is a known danger");
+    let hp = p.e(s).hp;
+    for _ in 0..(secs * d.rules.ticks_per_second as f32) as usize {
+        p.step();
+        for z in &zones {
+            assert!(p.pos(s).distance(z.pos) > z.radius - 2.0, "walked into the army: {:?} vs {z:?}", p.pos(s));
+        }
+    }
+    assert_eq!(p.e(s).hp, hp, "never hit");
+}
+
+/// Review finding: an explorer only re-planned around enemy armies once they hit it,
+/// so scouts walked into armies on the march (most of the scout deaths against Hard
+/// computer opponents). An army that comes into sight across the next stretch of the
+/// way now makes it plan again around the army before it gets there.
+#[test]
+fn an_enemy_army_across_the_way_makes_the_scout_replan() {
+    let mut p = game(MapKind::Continental, MapSize::Medium, 35);
+    let s = scout(&p);
+    let d = p.d();
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    assert!(p.run_until(120.0, |p| {
+        let u = p.e(s).u();
+        u.path.len() > u.path_idx && u.path.last().is_some_and(|g| g.distance(p.pos(s)) > 25.0)
+    }));
+    let at = along_path(&p, s, 10.0);
+    let army = idle_spearmen(&mut p, at);
+    assert!(explore::route_meets_army(&d, p.w(), s, &mut explore::Budget::new()), "the army stands across the way");
+    let target = explore_target(&p, s);
+    for _ in 0..5 {
+        p.step();
+    }
+    assert!(!explore::route_meets_army(&d, p.w(), s, &mut explore::Budget::new()), "planned again around it");
+    assert!(matches!(p.e(s).u().order, Order::Explore { returning: false, .. }), "still exploring");
+    println!("target {target:?} -> {:?}", explore_target(&p, s));
+    keeps_clear_of(&mut p, s, &army, 20.0);
+}
+
+/// The same on the way home after exploring.
+#[test]
+fn an_enemy_army_across_the_way_home_makes_the_scout_replan() {
+    let mut st = setup(MapKind::Steppe, MapSize::Small, 27, StartResources::Standard);
+    st.reveal_map = true;
+    let mut p = Pilot::new(st);
+    let s = scout(&p);
+    let d = p.d();
+    let cpos = p.pos(p.capital());
+    let mid = Vec2::new(p.w().map.w as f32, p.w().map.h as f32) * 0.5;
+    p.g.world.entities.get_mut(s).unwrap().pos = walkable_near(p.w(), cpos + (mid - cpos) * 1.6);
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    p.step();
+    assert!(matches!(p.e(s).u().order, Order::Explore { returning: true, .. }), "{:?}", p.e(s).u().order);
+    let at = along_path(&p, s, 10.0);
+    let army = idle_spearmen(&mut p, at);
+    assert!(explore::route_meets_army(&d, p.w(), s, &mut explore::Budget::new()), "the army stands across the way home");
+    for _ in 0..5 {
+        p.step();
+    }
+    assert!(!explore::route_meets_army(&d, p.w(), s, &mut explore::Budget::new()), "planned again around it");
+    assert!(matches!(p.e(s).u().order, Order::Explore { returning: true, .. }), "still on the way home");
+    keeps_clear_of(&mut p, s, &army, 20.0);
+    assert!(p.run_until(120.0, |p| p.e(s).u().order == Order::Idle), "got home");
+}
+
 #[test]
 fn aggressive_explorers_defend_themselves_but_never_hunt() {
     let mut st = setup(MapKind::Steppe, MapSize::Tiny, 29, StartResources::Standard);

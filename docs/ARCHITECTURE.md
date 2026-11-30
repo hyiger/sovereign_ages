@@ -59,8 +59,9 @@ Cross-module calls (contract):
   `explore::Budget`: the target and the danger-aware route to walk, or home and the
   route there), which reads fog (`Fog::vis`, `Fog::threats` — the memory of armed
   enemy buildings each player has seen), territory and other explorers' targets;
-  `yields` (another explorer claims the target) and `route_endangered` (a newly
-  remembered tower or city lies across the rest of the way) trigger re-plans
+  `yields` (another explorer claims the target), `route_endangered` (a newly
+  remembered tower or city lies across the rest of the way) and `route_meets_army`
+  (an enemy army in sight stands across the next stretch of the way) trigger re-plans
 * behavior → combat: `can_attack`, `in_attack_range` (combat performs the attack
   when `Entity::target` is set and in range)
 * behavior → economy: `can_work_at`, `join_workers`, `leave_workers`, `find_gather_building`
@@ -205,8 +206,11 @@ cargo test -p sovereign-sim --release             # rules + data validation + he
 cargo run --release -p sovereign-sim --example autoplay -- --players 4 --minutes 30 --difficulties hard,easy
                                                   # AI-vs-AI matches with a milestone table (--profile-ai, --detail;
                                                   # --humans 0 makes slot 0 a passive human)
-cargo run --release -p sovereign-sim --example explore_coverage -- --seeds 11,12,13 [--trail DIR]
-                                                  # Explore order vs scripted scouts: coverage over time, revisits
+scripts/explore_bench.sh tuning|holdout [OUT.csv]  # Explore order benchmark: coverage, revisits, deaths, randomness
+python3 -I scripts/compare_explore.py BASE.csv NEW.csv --land   # paired comparison of two benchmark runs
+scripts/explore_bench.sh perf                     # 20 explorers on a Huge map: mean and worst tick
+cargo run --release -p sovereign-sim --example explore_coverage -- --maps continental --seeds 11 --trail DIR
+                                                  # trail pictures (PNG): revisits magenta, the walk home cyan
 cargo test --release -p sovereign-sim --test explore -- --ignored --nocapture --test-threads=1
                                                   # 20 explorers on a Huge map: search costs, worst tick
 cargo run -p sovereign-app -- --screenshot shot.png --ticks 600 --spectate --reveal

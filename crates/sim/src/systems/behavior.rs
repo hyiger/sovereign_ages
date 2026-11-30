@@ -43,18 +43,20 @@
 //!   from then on), when a newly remembered enemy building's zone lies across the rest
 //!   of the route, when another explorer of the owner nearer to the target is heading
 //!   there (`explore::yields`, checked every `EXPLORE_YIELD_TICKS`), after a
-//!   self-defense fight, or when the unit is hit while not
-//!   fighting back (at most every `EXPLORE_FLEE_COOLDOWN` s: it re-plans around the
-//!   attackers it can see). Picks run under the tick's `explore::Budget` (a deferred
-//!   pick keeps the unit on its way and retries next tick; after `EXPLORE_FORCE_AFTER`
-//!   deferrals in a row it runs whole). `EXPLORE_MAX_FAILS` picks
-//!   in a row without the unit getting anywhere end exploring as below (not complete).
-//!   When nothing is left: `GameEvent::ExploreFinished` (once), then the queued order
-//!   if any, else walk home along the planned route (`returning`; re-planned when the
-//!   walk is cut short) and go Idle there (Idle at once when there is no home or the
-//!   unit is already there). Explorers never chase; combat gives an Aggressive
-//!   military explorer (also one walking home) a target only after it was hit, and
-//!   it fights within `DEFENSIVE_LEASH` of where the fight began, then resumes.
+//!   self-defense fight, when an enemy army in sight stands across the next
+//!   `explore::ARMY_AHEAD` tiles of the way (`explore::route_meets_army`, checked every
+//!   `EXPLORE_ARMY_TICKS`), or when the unit is hit while not fighting back (these two
+//!   at most every `EXPLORE_FLEE_COOLDOWN` s: it re-plans around the armies it can
+//!   see). Picks run under the tick's `explore::Budget` (a deferred pick keeps the
+//!   unit on its way and retries next tick; after `EXPLORE_FORCE_AFTER` deferrals in
+//!   a row it runs whole). `EXPLORE_MAX_FAILS` picks in a row without the unit getting
+//!   anywhere end exploring as below (not complete). When nothing is left:
+//!   `GameEvent::ExploreFinished` (once), then the queued order if any, else walk home
+//!   along the planned route (`returning`; re-planned when the walk is cut short or an
+//!   enemy army in sight stands across it) and go Idle there (Idle at once when there
+//!   is no home or the unit is already there). Explorers never chase; combat gives an
+//!   Aggressive military explorer (also one walking home) a target only after it was
+//!   hit, and it fights within `DEFENSIVE_LEASH` of where the fight began, then resumes.
 //!
 //! Approaches to buildings aim at the nearest perimeter point the unit can stand on
 //! (`approach_goal`), re-try around the perimeter when the walk ended short, and give
@@ -116,6 +118,13 @@ const EXPLORE_HOME_TOL: f32 = 3.0;
 /// Explore: ticks between checks whether another explorer nearer to the target is
 /// heading there (staggered by unit).
 const EXPLORE_YIELD_TICKS: u64 = 20;
+/// Explore: ticks between checks whether an enemy army in sight stands across the next
+/// `explore::ARMY_AHEAD` tiles of the way (staggered by unit; a re-plan for it waits
+/// `EXPLORE_FLEE_COOLDOWN` like one for being hit). Against two Hard computer opponents
+/// (explore benchmark, tuning seeds, 6 random streams) it cut the deaths of a lone
+/// scout from 29 to 13 and of two scouts from 5 to 0; checking every 10 ticks, or not
+/// on the way home, left 18 deaths of a lone scout.
+const EXPLORE_ARMY_TICKS: u64 = 5;
 /// Explore: a unit whose searches were deferred by the tick budget this many times in
 /// a row runs its next one whole (no unit waits for long behind busy ticks).
 const EXPLORE_FORCE_AFTER: u8 = 3;
@@ -995,6 +1004,8 @@ enum Repick {
     Danger,
     /// Another explorer nearer to the target is heading there.
     Yield,
+    /// An enemy army in sight stands across the next stretch of the way.
+    Army,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1038,17 +1049,22 @@ fn do_explore(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2
         Some(_) => {
             let bh = &ent(world, id).u().bh;
             let hit = !fighter && since_combat < EXPLORE_HIT_SECS && bh.cooldown <= 0.0;
+            // an enemy army in sight across the next stretch of the way (checked often:
+            // armies move; a re-plan for one waits the cooldown, like one for a hit)
+            let army_check = (world.tick + id.index as u64).is_multiple_of(EXPLORE_ARMY_TICKS) && bh.cooldown <= 0.0;
             // a newly remembered tower, fort or city across the rest of the way
             let known = explore::known_threat_count(world, owner) as u32;
             let new_threat = known > bh.threats_known;
             if known != bh.threats_known {
                 world.entities.get_mut(id).unwrap().u_mut().bh.threats_known = known;
             }
-            let check = (world.tick + id.index as u64) % EXPLORE_YIELD_TICKS == 0;
+            let check = (world.tick + id.index as u64).is_multiple_of(EXPLORE_YIELD_TICKS);
             if hit {
                 Some(Repick::Hit)
             } else if new_threat && explore::route_endangered(defs, world, id) {
                 Some(Repick::Danger)
+            } else if army_check && explore::route_meets_army(defs, world, id, budget) {
+                Some(Repick::Army)
             } else if check && target.is_some_and(|t| explore::yields(defs, world, id, t, budget)) {
                 Some(Repick::Yield)
             } else {
@@ -1078,7 +1094,7 @@ fn do_explore(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2
                 }
             }
             Repick::Seen => 0,
-            Repick::Fresh | Repick::Hit | Repick::Resume | Repick::Danger | Repick::Yield => bh.fails,
+            Repick::Fresh | Repick::Hit | Repick::Resume | Repick::Danger | Repick::Yield | Repick::Army => bh.fails,
         };
         (fails, avoid)
     };
@@ -1099,7 +1115,7 @@ fn do_explore(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2
             u.bh.fails = fails;
             u.bh.avoid = avoid;
             u.bh.threats_known = known;
-            if reason == Repick::Hit {
+            if reason == Repick::Hit || reason == Repick::Army {
                 u.bh.cooldown = EXPLORE_FLEE_COOLDOWN;
             }
             movement::set_route(world, id, route);
@@ -1144,14 +1160,22 @@ fn follow(world: &mut World, id: EntityId, home: IVec2, route: Option<Vec<Vec2>>
 
 /// The walk home of a unit that finished exploring: Idle on arrival; a walk cut short
 /// (a fight, a blocked way) is planned again from where the unit stands, at most
-/// `EXPLORE_MAX_FAILS` times in a row without getting anywhere (then Idle there).
+/// `EXPLORE_MAX_FAILS` times in a row without getting anywhere (then Idle there); so is
+/// one with an enemy army in sight across the next stretch of the way (at most every
+/// `EXPLORE_FLEE_COOLDOWN` s).
 fn walk_home(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2>, picks: u16, resume: bool, budget: &mut explore::Budget) {
     let Some(home) = target.filter(|t| world.map.in_bounds(t.x, t.y)) else {
         next_order(world, id);
         return;
     };
+    let mut army = false;
     if movement::is_moving(world, id) && !resume {
-        return;
+        // an enemy army in sight across the next stretch of the way: plan again around it
+        let check = (world.tick + id.index as u64).is_multiple_of(EXPLORE_ARMY_TICKS) && ent(world, id).u().bh.cooldown <= 0.0;
+        if !(check && explore::route_meets_army(defs, world, id, budget)) {
+            return;
+        }
+        army = true;
     }
     let pos = ent(world, id).pos;
     if pos.distance(Map::center(home)) <= EXPLORE_HOME_TOL {
@@ -1160,7 +1184,7 @@ fn walk_home(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2>
     }
     let fails = {
         let bh = &ent(world, id).u().bh;
-        let stuck = !resume && bh.pick_pos.is_some_and(|p| p.distance(pos) < EXPLORE_PROGRESS);
+        let stuck = !resume && !army && bh.pick_pos.is_some_and(|p| p.distance(pos) < EXPLORE_PROGRESS);
         if stuck {
             bh.fails.saturating_add(1)
         } else {
@@ -1181,6 +1205,9 @@ fn walk_home(defs: &Defs, world: &mut World, id: EntityId, target: Option<IVec2>
             let u = world.entities.get_mut(id).unwrap().u_mut();
             u.bh.fails = fails;
             u.bh.pick_pos = Some(pos);
+            if army {
+                u.bh.cooldown = EXPLORE_FLEE_COOLDOWN;
+            }
             follow(world, id, h, route);
         }
         _ => next_order(world, id),

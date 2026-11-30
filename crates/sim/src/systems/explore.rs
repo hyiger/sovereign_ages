@@ -11,7 +11,9 @@
 //!   it, `None` = let movement find a way, e.g. by ferry; `complete` = false when
 //!   unexplored land it could reach is left because it is guarded or the unit failed
 //!   to get there) or `Deferred` (this tick's search budget is spent; ask again next
-//!   tick). `Request::home_only` skips the frontier and only plans the way home.
+//!   tick). `Request::home_only` skips the frontier and only plans the way home. A
+//!   search for home only (and every search when nothing is left to explore) stops at
+//!   the first tile next to one of the owner's cities: that is the nearest by path.
 //! * `Budget` — the per-tick search budget shared by every explorer: a search starts
 //!   only while less than `TICK_NODES` of work has been done in the tick (or it is the
 //!   tick's first) and settles at most what is left (at least `MIN_SEARCH` tiles; cut
@@ -20,9 +22,6 @@
 //!   whole, as long as no search of the tick has settled more than `TICK_NODES` tiles:
 //!   a tick runs at most one big (map-wide) search. It also caches, per player and
 //!   tick, the known dangers and the player's explorers.
-//!
-//! A search for home only (and every search when nothing is left to explore) stops at
-//! the first tile next to one of the owner's cities: that is the nearest by path.
 //! * `roll(seed, unit, picks) -> f32` — the deterministic random number in [0, 1) of
 //!   a unit's `picks`-th choice (match seed, unit id, counter; no shared RNG state);
 //!   `roll(seed ^ HAND_SALT, unit, 0)` also draws the unit's hand (see below).
@@ -35,6 +34,9 @@
 //! * `known_threat_count(world, player)` / `route_endangered(defs, world, unit)` — the number
 //!   of remembered threats (cheap, to notice new ones) and whether the rest of the
 //!   unit's path crosses the zone of a remembered enemy threat.
+//! * `route_meets_army(defs, world, unit, budget)` — whether the next `ARMY_AHEAD`
+//!   tiles of the unit's path run into the zone of an enemy army in sight (armies
+//!   move: `behavior` checks this a few times a second and plans again around them).
 //!
 //! How it sweeps. An explorer covers the map the way a wall follower or a lawnmower
 //! does: it walks along the edge of the land explored before (or the map's edge), a
@@ -44,12 +46,14 @@
 //! rim inward in tight loops; at a coast, the map's edge or a dead end it turns along
 //! the new edge. Small unexplored pockets it passes (behind a lake, in a corner, a gap
 //! between two lanes) are finished at once instead of being fetched later by a long
-//! walk back. Measured with `examples/explore_coverage.rs` on the 8 land map kinds
-//! against the order before (1 scout, Medium, tuning seeds, 3 random streams): the share
-//! of the walk over land explored more than 8 s before fell from 40 % to 24 %, tiles
-//! walked per 100 discovered from 8.7 to 7.1 (the greedy nearest-frontier script: 33 %,
-//! 8.1), and it finishes 2.4 minutes sooner, with the 75 % mark 0.1 minute later and the
-//! 90 % mark 0.5 minute sooner; two and three scouts gain about as much.
+//! walk back. Measured with `examples/explore_coverage.rs` (`scripts/explore_bench.sh`)
+//! on the 8 land map kinds against the order before the lane sweeps (1 scout, Medium,
+//! tuning seeds, 3 random streams): the share of the walk over land explored more than
+//! 8 s before fell from 40 % to 21 %, tiles walked per 100 discovered from 8.7 to 6.9
+//! (the greedy nearest-frontier script: 33 %, 8.1), and it finishes 2.6 minutes sooner,
+//! with the 75 % mark 0.2 minute later and the 90 % mark 0.4 minute sooner; two and
+//! three scouts gain about as much. The first minutes are its weak spot: it reaches
+//! 50 % of the land about 10 % later, as it finishes the land around home first.
 //!
 //! The search is a Dijkstra (Dial's bucket queue; step cost 5 straight / 7 diagonal
 //! times the mean terrain cost of the two tiles, as `pathfind`; no corner cutting;
@@ -119,14 +123,33 @@
 //! scoring at least `KEEP_FRACTION` of the best) are kept and one is drawn with weights
 //! score^`DRAW_POWER` using `roll` (match seed, unit id, pick counter): the draw is
 //! among near-equal options only, and the hand is drawn per unit, so two scouts or two
-//! games take different routes while each sweeps without gaps.
+//! games take different routes while each sweeps without gaps. (Next to home the hand
+//! rule leaves little choice: in one to five games in a hundred, two runs that differ
+//! only in the draws explore nearly the same land in their first three minutes.)
+//!
+//! Measured and dropped (tuning seeds, against the rules above): pockets scored twice
+//! (not three times) an open candidate's score (1.9 points more of a scout's walk over
+//! known land, 5 more on the Islands map) or counted up to three sight radii squared
+//! (no better); an enclosure bonus for candidates whose sight disc is mostly explored,
+//! off the map or impassable (2 to 6 points less of the walk over known land, but no
+//! less walking per tile discovered, and the 75 % mark 2 to 12 % later); walking to a
+//! standing point a few tiles short of a sight radius from the target on its open side
+//! instead of the look-ahead below, or a look-ahead of 8 tiles or 0.7 sight radii (1
+//! to 2 points more over known land); for more varied first minutes, drawing among
+//! options within half of the best for the first picks of an order (little gain), or
+//! a random heading for the first pick (more varied on the tuning seeds, not on the
+//! holdout seeds, and 2 points more of the walk over known land on the island maps);
+//! counting only the unit's own domain (land for land units) in the information gain
+//! (no difference).
 //!
 //! The target: a pocket tile is the target itself; any other is moved up to
-//! `LOOK_AHEAD` tiles further along the line from the unit through it, to the farthest
-//! tile there the search reached outside every danger zone that is unexplored and
-//! neither left to another explorer nor failed before (the unit picks again once the
-//! target is seen; aiming a few tiles beyond the nearest unexplored tile keeps the
-//! picks as rare as before at the same coverage).
+//! `LOOK_AHEAD` tiles further along the line from the unit through it, to the end of
+//! the unbroken run of tiles there that the search reached outside every danger zone
+//! and that are unexplored and neither left to another explorer nor failed before
+//! (the unit picks again once the target is seen; aiming a few tiles beyond the
+//! nearest unexplored tile keeps the picks as rare as before at the same coverage).
+//! The run is unbroken, so the way to the moved target is the way to the tile and a
+//! few steps on, never a detour around a river or lake beyond it.
 //!
 //! The route is the search's own path to the chosen tile (it goes around known
 //! danger zones), string-pulled into waypoints along clear, passable corridors that
@@ -194,10 +217,14 @@ pub const WALL_SPAN: f32 = 0.7;
 pub const WALL_WEIGHT: f32 = 0.6;
 pub const OVERLAP_WEIGHT: f32 = 0.3;
 /// A pocket is a connected unexplored area of the unit's domain of at most this many
-/// sight radii squared (tiles): finished before the unit moves on.
+/// sight radii squared (tiles): finished before the unit moves on (pockets up to three
+/// times as large were no better: the unit turned back for areas it would have swept
+/// on its next lane anyway).
 pub const POCKET_AREA: f32 = 1.0;
-/// Score factor of a candidate outside every pocket.
-pub const OPEN_FACTOR: f32 = 0.5;
+/// Score factor of a candidate outside every pocket (pockets score three times as
+/// much; at twice as much one scout walked 1.9 points more of its way over known land
+/// and 2 % more in all, and 5 points more on the Islands map).
+pub const OPEN_FACTOR: f32 = 0.33;
 /// A target that is not in a pocket is moved up to this many tiles further along the
 /// way from the unit (an unexplored tile the search reached): the unit then picks again
 /// every few tiles instead of every tile, at the same coverage.
@@ -211,6 +238,10 @@ pub const DIST_SIGHTS: f32 = 4.0;
 pub const KNOWN_SIGHTS: f32 = 0.5;
 /// Extra tiles of safety around a threat's attack range.
 pub const DANGER_MARGIN: f32 = 4.0;
+/// Tiles of its way ahead an explorer checks for enemy armies in sight
+/// (`route_meets_army`; about its sight radius: armies farther on are re-checked
+/// as it gets nearer).
+pub const ARMY_AHEAD: f32 = 12.0;
 /// Score factor of a candidate inside the zone of an enemy army in sight.
 pub const DANGER_FACTOR: f32 = 0.02;
 /// Step-cost multiplier inside a danger zone (crossing one is worth a long detour).
@@ -433,6 +464,39 @@ pub fn route_endangered(defs: &Defs, world: &World, unit: EntityId) -> bool {
     for &b in u.path.iter().skip(u.path_idx) {
         if segment_any(a, b, inside) {
             return true;
+        }
+        a = b;
+    }
+    false
+}
+
+/// Do the next `ARMY_AHEAD` tiles of the unit's path run into the zone of an enemy army
+/// its owner sees (one the unit does not stand in already: being hit re-plans that)?
+/// Uses the tick's cached danger zones.
+pub fn route_meets_army(defs: &Defs, world: &World, unit: EntityId, budget: &mut Budget) -> bool {
+    let Some(e) = world.entities.get(unit) else { return false };
+    let Some(u) = e.unit.as_ref() else { return false };
+    budget.ensure_zones(defs, world, e.owner);
+    let Some(zones) = budget.zones[e.owner as usize].as_ref() else { return false };
+    if zones.is_empty() {
+        return false;
+    }
+    let army = |q: Vec2| zones.at(Map::center(Map::tile_of(q))) & ARMY != 0;
+    if army(e.pos) {
+        return false;
+    }
+    let mut a = e.pos;
+    let mut left = ARMY_AHEAD;
+    for &b in u.path.iter().skip(u.path_idx) {
+        let len = a.distance(b);
+        let end = if len > left { a + (b - a) * (left / len) } else { b };
+        budget.spent += (len.min(left) * 2.0) as usize;
+        if segment_any(a, end, army) {
+            return true;
+        }
+        left -= len;
+        if left <= 0.0 {
+            break;
         }
         a = b;
     }
@@ -952,25 +1016,31 @@ fn search(defs: &Defs, world: &World, e: &Entity, req: &Request, zones: &Zones, 
 }
 
 /// The target moved up to `LOOK_AHEAD` tiles further along the line from the unit (at
-/// `from`) through it, to the farthest tile on that line the search reached by a path
-/// outside every danger zone that `fits` (an unexplored tile not left to others or
-/// failed before); `target` itself when there is none.
+/// `from`) through it: to the end of the unbroken run of tiles on that line, starting
+/// next to the target, that the search reached by a path outside every danger zone and
+/// that `fit` (unexplored, not left to others, not failed before); `target` itself when
+/// the next tile does not. The run is unbroken, so the path to the moved target is the
+/// path to the target and a few steps on: never a detour around a river or a lake
+/// that a tile beyond it would have been reached by.
 fn look_ahead(s: &Scratch, w: i32, h: i32, from: Vec2, target: u32, fits: impl Fn(usize) -> bool) -> u32 {
     let c = Map::center(IVec2::new(target as i32 % w, target as i32 / w));
     let dir = (c - from).normalize_or_zero();
-    let mut k = LOOK_AHEAD.floor();
-    while k >= 1.0 {
+    let mut out = target;
+    let mut k = 1.0;
+    while k <= LOOK_AHEAD {
         let q = Map::tile_of(c + dir * k);
-        if q.x >= 0 && q.y >= 0 && q.x < w && q.y < h {
-            let i = (q.y * w + q.x) as usize;
-            let nd = &s.n[i];
-            if nd.closed(s.gen) && nd.zone == 0 && nd.flags & CROSSED == 0 && fits(i) {
-                return i as u32;
-            }
+        if q.x < 0 || q.y < 0 || q.x >= w || q.y >= h {
+            break;
         }
-        k -= 1.0;
+        let i = (q.y * w + q.x) as usize;
+        let nd = &s.n[i];
+        if !(nd.closed(s.gen) && nd.zone == 0 && nd.flags & CROSSED == 0 && fits(i)) {
+            break;
+        }
+        out = i as u32;
+        k += 1.0;
     }
-    target
+    out
 }
 
 enum Flow {
@@ -1416,6 +1486,35 @@ mod tests {
         assert!((0.4..0.6).contains(&mean), "mean {mean}");
         assert_ne!(roll(5, id, 0), roll(6, id, 0));
         assert_ne!(roll(5, id, 0), roll(5, EntityId { index: 8, generation: 2 }, 0));
+    }
+
+    /// Review finding: the look-ahead took the farthest tile on the line that the search
+    /// had reached, also one across a river reached around its end, so the unit walked
+    /// the detour for a target a few tiles past the bank.
+    #[test]
+    fn look_ahead_never_jumps_across_water() {
+        let mut map = Map::new(40, 40);
+        // a river two tiles wide across the map below the start, with a ford at its east end
+        for x in 0..35 {
+            for y in 22..24 {
+                map.tile_mut(x, y).terrain = crate::map::Terrain::ShallowWater;
+            }
+        }
+        let zones = Zones::default();
+        let mut s = Scratch::default();
+        let start = IVec2::new(10, 10);
+        // the whole map: the far bank is reached by the ford
+        flood(&map, Domain::Land, &mut s, start, |_| false, &zones, &mut |_, _| Flow::Go);
+        let at = |x: i32, y: i32| (y * 40 + x) as u32;
+        let from = Map::center(start);
+        assert!(s.n[at(10, 25) as usize].closed(s.gen), "the far bank was reached");
+        // a target on the near bank stays there
+        assert_eq!(look_ahead(&s, 40, 40, from, at(10, 21), |_| true), at(10, 21));
+        // one with open land ahead moves up to `LOOK_AHEAD` tiles on, stopping at the bank
+        assert_eq!(look_ahead(&s, 40, 40, from, at(10, 15), |_| true), at(10, 15 + LOOK_AHEAD as i32));
+        assert_eq!(look_ahead(&s, 40, 40, from, at(10, 19), |_| true), at(10, 21));
+        // and at the first tile that does not fit
+        assert_eq!(look_ahead(&s, 40, 40, from, at(10, 15), |i| i != at(10, 17) as usize), at(10, 16));
     }
 
     #[test]
