@@ -12,6 +12,9 @@
 //! * `visible_tile_count / explored_tile_count / explored_frac(world, player)`.
 //! * `nearest_unexplored(world, player, from) -> Option<IVec2>` (AI scouting).
 //! * `entity_sight(defs, world, entity) -> f32` — effective sight radius used here.
+//! * `Fog::threats(player)` — memory of armed enemy buildings and cities the player
+//!   has seen (`SeenThreat`, as last seen; refreshed on every recompute, an entry is
+//!   forgotten once its spot is seen again without it). Explorers keep away from them.
 //!
 //! Vision rules: every on-map entity of the player or an ally (same team) sees
 //! tiles whose centre offset from its tile is within its sight radius
@@ -28,7 +31,7 @@
 //! Viewers that are not a player slot (spectators, `NEUTRAL`) see every entity
 //! when the map is revealed and nothing otherwise.
 
-use crate::defs::{Ability, Defs, UnitClass};
+use crate::defs::{Ability, BuildingStat, Defs, UnitClass};
 use crate::entity::{Entity, EntityKind, Order};
 use crate::ids::*;
 use crate::map::{Map, Terrain};
@@ -80,9 +83,26 @@ pub struct Fog {
     /// True once vision has been computed at least once.
     #[serde(default)]
     pub computed: bool,
+    /// Per player: armed enemy buildings and cities seen so far, as last seen.
+    #[serde(default)]
+    pub threats: Vec<Vec<SeenThreat>>,
     /// Per-team "seen now" scratch buffers (reused between recomputes).
     #[serde(skip)]
     scratch: Vec<Vec<u8>>,
+}
+
+/// An enemy building that shoots (tower, fort, armed city) or a city, as a player
+/// last saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeenThreat {
+    pub id: EntityId,
+    pub owner: PlayerId,
+    /// Footprint center.
+    pub pos: Vec2,
+    /// Attack range when last seen (0 for an unarmed city).
+    pub range: f32,
+    /// Half the larger footprint side (ranges are measured from the footprint edge).
+    pub half: f32,
 }
 
 impl Fog {
@@ -100,6 +120,7 @@ impl Fog {
             visible_count: vec![c; players],
             explored_count: vec![c; players],
             computed: false,
+            threats: vec![Vec::new(); players],
             scratch: Vec::new(),
         }
     }
@@ -122,6 +143,11 @@ impl Fog {
     }
     pub fn explored_pos(&self, p: PlayerId, pos: Vec2) -> bool {
         self.explored(p, Map::tile_of(pos))
+    }
+    /// Armed enemy buildings and cities `p` has seen (as last seen). Empty on
+    /// revealed maps, where everything is in plain view anyway.
+    pub fn threats(&self, p: PlayerId) -> &[SeenThreat] {
+        self.threats.get(p as usize).map_or(&[], |v| v.as_slice())
     }
 }
 
@@ -476,4 +502,59 @@ pub fn recompute(defs: &Defs, world: &mut World) {
         world.fog.version += 1;
     }
     world.fog.computed = true;
+    remember_threats(defs, world);
+}
+
+/// Is a building `p` might fear (it shoots, or it is a city)?
+pub fn is_threat_building(defs: &Defs, e: &Entity) -> bool {
+    e.building_type().is_some_and(|bt| {
+        let bd = defs.building(bt);
+        bd.attack.is_some() || bd.is_city
+    })
+}
+
+/// `SeenThreat` record of a building as it stands now.
+pub fn threat_of(defs: &Defs, world: &World, e: &Entity) -> Option<SeenThreat> {
+    let bt = e.building_type()?;
+    let bd = defs.building(bt);
+    let range = if bd.attack.is_some() { world.building_type_stat(defs, e.owner, bt, BuildingStat::Range) } else { 0.0 };
+    Some(SeenThreat { id: e.id, owner: e.owner, pos: e.pos, range, half: bd.footprint.0.max(bd.footprint.1) as f32 * 0.5 })
+}
+
+/// Refresh every player's memory of armed enemy buildings: add or update the ones
+/// visible now, forget the ones whose spot is visible without them (destroyed,
+/// captured). Runs after each recompute; cheap (armed buildings × players).
+fn remember_threats(defs: &Defs, world: &mut World) {
+    let np = world.players.len();
+    // (record, footprint origin and size) of every armed building, in slot order
+    let mut armed: Vec<(SeenThreat, IVec2, (u8, u8))> = Vec::new();
+    for e in world.entities.iter() {
+        if e.dead || e.owner == NEUTRAL || !is_threat_building(defs, e) {
+            continue;
+        }
+        let (Some(bt), Some(b)) = (e.building_type(), e.building.as_ref()) else { continue };
+        if let Some(t) = threat_of(defs, world, e) {
+            armed.push((t, b.origin, defs.building(bt).footprint));
+        }
+    }
+    let fog = &world.fog;
+    let mut all: Vec<Vec<SeenThreat>> = Vec::with_capacity(np);
+    for p in 0..np {
+        let pid = p as PlayerId;
+        let mut mem = fog.threats.get(p).cloned().unwrap_or_default();
+        let now: Vec<SeenThreat> = armed
+            .iter()
+            .filter(|(t, o, fp)| world.is_enemy(pid, t.owner) && Map::footprint_tiles(*o, *fp).any(|x| fog.visible(pid, x)))
+            .map(|(t, _, _)| *t)
+            .collect();
+        mem.retain(|m| now.iter().any(|t| t.id == m.id) || !fog.visible(pid, Map::tile_of(m.pos)));
+        for t in now {
+            match mem.iter_mut().find(|m| m.id == t.id) {
+                Some(m) => *m = t,
+                None => mem.push(t),
+            }
+        }
+        all.push(mem);
+    }
+    world.fog.threats = all;
 }

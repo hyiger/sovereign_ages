@@ -10,6 +10,7 @@ pub mod behavior;
 pub mod combat;
 pub mod commands;
 pub mod economy;
+pub mod explore;
 pub mod fog;
 pub mod movement;
 pub mod pathfind;

@@ -155,6 +155,16 @@ pub fn apply(defs: &Defs, world: &mut World, player: PlayerId, cmd: &Command) ->
             }
             Ok(())
         }
+        Command::Explore { units, queue } => {
+            for u in own_units(world, player, units) {
+                // only units that can move (a speed of 0 would "explore" forever in place)
+                let mobile = world.entities.get(u).is_some_and(|e| world.unit_stat(defs, e, crate::defs::UnitStat::Speed) > 0.0);
+                if mobile {
+                    behavior::issue(world, u, Order::EXPLORE, *queue);
+                }
+            }
+            Ok(())
+        }
         Command::Follow { units, target } => {
             if !world.entities.alive(*target) {
                 return Err(CommandError::InvalidTarget);

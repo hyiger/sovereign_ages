@@ -35,5 +35,9 @@ pub enum GameEvent {
     PlayerEliminated { player: PlayerId },
     CommandRejected { player: PlayerId, error: CommandError },
     Notice { player: PlayerId, text: String },
+    /// An exploring unit found nothing it can reach left unexplored (sent once per
+    /// explore order). `returning`: it now walks home (else it stops where it is or
+    /// continues with its queued orders).
+    ExploreFinished { player: PlayerId, unit: EntityId, returning: bool },
     MatchOver { winning_team: Option<u8> },
 }

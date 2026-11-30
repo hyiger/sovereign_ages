@@ -95,6 +95,15 @@ fn decide(defs: &Defs, w: &World, ctx: &Ctx, i: usize, e: &Entity) -> Option<Opt
                 // the capture phase manages targets of capturers
                 Order::Capture { .. } => None,
                 Order::Idle | Order::Patrol { .. } | Order::Move { attack_move: true, .. } => Some(auto(defs, w, ctx, i, e, atk)),
+                // explorers never hunt; an Aggressive military one defends itself
+                Order::Explore { returning: false, .. } => {
+                    let fighter = e.unit_type().is_some_and(|ut| defs.unit(ut).class.is_military()) && u.stance == Stance::Aggressive;
+                    if fighter && (e.target.is_some() || u.since_combat < EXPLORE_DEFEND_SECS) {
+                        Some(acquire(defs, w, ctx, i, e, atk, attack_range(defs, w, e) + DEFENSIVE_EXTRA_RANGE, KEEP_MARGIN))
+                    } else {
+                        Some(None)
+                    }
+                }
                 _ => Some(None),
             }
         }

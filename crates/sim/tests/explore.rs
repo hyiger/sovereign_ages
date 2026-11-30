@@ -1,0 +1,533 @@
+//! The Explore order (`Command::Explore` / `Order::Explore`, `systems::explore`):
+//! target choice, fanning out, domains, finishing and returning home, interaction
+//! with other orders, determinism and cost.
+
+mod playthrough_util;
+use playthrough_util::*;
+use sovereign_sim::prelude::*;
+use sovereign_sim::systems::{explore, fog, pathfind};
+use std::time::Instant;
+
+fn game(kind: MapKind, size: MapSize, seed: u64) -> Pilot {
+    Pilot::new(setup(kind, size, seed, StartResources::Standard))
+}
+
+fn scout(p: &Pilot) -> EntityId {
+    p.my_units("scout")[0]
+}
+
+fn explore_target(p: &Pilot, id: EntityId) -> Option<IVec2> {
+    match p.e(id).u().order {
+        Order::Explore { target, returning: false, .. } => target,
+        _ => None,
+    }
+}
+
+fn finished_events(p: &Pilot, unit: EntityId) -> Vec<bool> {
+    p.events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::ExploreFinished { unit: u, returning, .. } if *u == unit => Some(*returning),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Tiles `domain` can reach from `from` without ferrying.
+fn reachable(map: &Map, domain: Domain, from: Vec2) -> Vec<bool> {
+    let (w, h) = (map.w as i32, map.h as i32);
+    let mut seen = vec![false; (w * h) as usize];
+    let s = pathfind::nearest_passable(map, domain, false, from, 16, None).expect("start");
+    let mut stack = vec![s];
+    seen[(s.y * w + s.x) as usize] = true;
+    while let Some(t) = stack.pop() {
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let n = IVec2::new(t.x + dx, t.y + dy);
+            if n.x >= 0 && n.y >= 0 && n.x < w && n.y < h && !seen[(n.y * w + n.x) as usize] && pathfind::passable(map, domain, false, n) {
+                seen[(n.y * w + n.x) as usize] = true;
+                stack.push(n);
+            }
+        }
+    }
+    seen
+}
+
+/// Top-left tile of a free, walkable `size` site near `p`.
+fn free_site(w: &World, p: Vec2, size: i32) -> IVec2 {
+    let c = Map::tile_of(p);
+    for r in 0..12 {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let o = c + IVec2::new(dx, dy);
+                let ok = (0..size).all(|y| (0..size).all(|x| w.map.land_walkable(o.x + x, o.y + y)));
+                if ok {
+                    return o;
+                }
+            }
+        }
+    }
+    panic!("no free site near {p:?}");
+}
+
+/// Step one tick; returns the targets the given explorers picked during it, each
+/// with whether it was unexplored in the fog the pick was made against.
+fn step_watch(p: &mut Pilot, ids: &[EntityId]) -> Vec<(EntityId, IVec2, bool)> {
+    let before: Vec<Option<IVec2>> = ids.iter().map(|id| if p.alive(*id) { explore_target(p, *id) } else { None }).collect();
+    let fog_before = p.w().fog.vis[0].clone();
+    let w = p.w().map.w;
+    p.step();
+    let mut out = Vec::new();
+    for (k, id) in ids.iter().enumerate() {
+        if !p.alive(*id) {
+            continue;
+        }
+        if let Some(t) = explore_target(p, *id) {
+            if Some(t) != before[k] {
+                let fresh = fog_before[(t.y as u32 * w + t.x as u32) as usize] == fog::UNEXPLORED;
+                out.push((*id, t, fresh));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn scout_explores_steadily_and_only_targets_unexplored_tiles() {
+    let mut p = game(MapKind::Continental, MapSize::Small, 21);
+    let s = scout(&p);
+    let start = fog::explored_frac(p.w(), 0);
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    assert!(matches!(p.e(s).u().order, Order::Explore { .. }));
+    let mut picks = 0;
+    let mut last = start;
+    let tps = p.d().rules.ticks_per_second as u64;
+    for t in 0..(180 * tps) {
+        for (_, tile, fresh) in step_watch(&mut p, &[s]) {
+            assert!(fresh, "picked an explored tile {tile:?}");
+            assert!(pathfind::passable(&p.w().map, Domain::Land, false, tile), "picked a tile it cannot stand on: {tile:?}");
+            picks += 1;
+        }
+        if (t + 1) % (30 * tps) == 0 {
+            let now = fog::explored_frac(p.w(), 0);
+            assert!(now > last + 0.02, "exploring stalled: {last:.3} -> {now:.3} at {}s", (t + 1) / tps);
+            last = now;
+        }
+    }
+    assert!(picks >= 10, "only {picks} targets in 3 minutes");
+    assert!(last > start + 0.25, "explored {start:.2} -> {last:.2} in 3 minutes");
+    assert!(finished_events(&p, s).is_empty());
+}
+
+#[test]
+fn fully_revealed_map_sends_the_scout_home_once() {
+    let mut st = setup(MapKind::Continental, MapSize::Tiny, 22, StartResources::Standard);
+    st.reveal_map = true;
+    let mut p = Pilot::new(st);
+    let s = scout(&p);
+    let city = p.capital();
+    let cpos = p.pos(city);
+    // walk the scout away from home first
+    let away = walkable_near(p.w(), cpos + Vec2::new(if cpos.x < 64.0 { 30.0 } else { -30.0 }, 0.0));
+    assert!(p.move_wait(vec![s], away, 1.5, 60.0), "scout reached its spot");
+    p.clear_events();
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    assert_eq!(finished_events(&p, s), vec![true], "one ExploreFinished, returning home");
+    assert!(matches!(p.e(s).u().order, Order::Explore { returning: true, .. }));
+    assert!(p.run_until(60.0, |p| p.e(s).u().order == Order::Idle), "home and idle");
+    let d = p.w().edge_distance(&p.d(), p.pos(s), p.e(city));
+    assert!(d < 3.0, "idle next to its city ({d:.1} tiles from its edge)");
+    p.run(10.0);
+    assert_eq!(finished_events(&p, s).len(), 1, "no repeated notification");
+    assert_eq!(p.e(s).u().order, Order::Idle);
+    // already home: finishing again just idles (no "returning")
+    p.clear_events();
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    assert_eq!(finished_events(&p, s), vec![false]);
+    assert_eq!(p.e(s).u().order, Order::Idle);
+}
+
+#[test]
+fn two_scouts_fan_out_and_beat_one() {
+    let minutes = 3.0;
+    let seed = 23;
+    // one scout
+    let mut one = game(MapKind::Continental, MapSize::Medium, seed);
+    let s1 = scout(&one);
+    one.cmd(Command::Explore { units: vec![s1], queue: false });
+    one.run(minutes * 60.0);
+    let single = fog::explored_frac(one.w(), 0);
+    // two scouts from the same spot
+    let mut two = game(MapKind::Continental, MapSize::Medium, seed);
+    let a = scout(&two);
+    let ut = two.e(a).unit_type().unwrap();
+    let d = two.d();
+    let b = two.g.world.spawn_unit(&d, 0, ut, two.pos(a) + Vec2::new(0.8, 0.0));
+    two.cmd(Command::Explore { units: vec![a, b], queue: false });
+    let (mut both, mut apart) = (0, 0);
+    let tps = d.rules.ticks_per_second as u64;
+    for _ in 0..((minutes * 60.0) as u64 * tps) {
+        two.step();
+        if let (Some(ta), Some(tb)) = (explore_target(&two, a), explore_target(&two, b)) {
+            both += 1;
+            if Map::center(ta).distance(Map::center(tb)) >= 13.0 {
+                apart += 1;
+            }
+        }
+    }
+    let double = fog::explored_frac(two.w(), 0);
+    println!("after {minutes} min: one scout {:.1}% of the map, two {:.1}%; targets >= 13 tiles apart {apart}/{both} ticks", single * 100.0, double * 100.0);
+    assert!(both > 0);
+    assert!(apart as f32 >= 0.95 * both as f32, "targets apart only {apart}/{both} ticks");
+    assert!(double > single * 1.4, "two scouts {double:.3} vs one {single:.3}");
+    // and they really went different ways
+    assert!(two.pos(a).distance(two.pos(b)) > 30.0, "scouts ended {:.0} tiles apart", two.pos(a).distance(two.pos(b)));
+}
+
+#[test]
+fn ship_explores_water_only() {
+    let mut p = game(MapKind::Islands, MapSize::Small, 24);
+    let d = p.d();
+    let cpos = p.pos(p.capital());
+    let water = pathfind::nearest_passable(&p.w().map, Domain::Water, false, cpos, 40, None).expect("sea near the start");
+    let ship = p.g.world.spawn_unit(&d, 0, p.unit_type("war_galley"), Map::center(water));
+    let start = fog::explored_frac(p.w(), 0);
+    p.cmd(Command::Explore { units: vec![ship], queue: false });
+    let mut picks = 0;
+    for _ in 0..(120 * d.rules.ticks_per_second) {
+        for (_, t, fresh) in step_watch(&mut p, &[ship]) {
+            assert!(fresh);
+            assert!(p.w().map.water_navigable(t.x, t.y), "ship target {t:?} is not water");
+            picks += 1;
+        }
+        let tile = Map::tile_of(p.pos(ship));
+        assert!(p.w().map.tile(tile.x, tile.y).terrain.is_water(), "ship on land at {tile:?}");
+    }
+    assert!(picks >= 4, "{picks} picks");
+    assert!(fog::explored_frac(p.w(), 0) > start + 0.08, "the ship explored {start:.2} -> {:.2}", fog::explored_frac(p.w(), 0));
+}
+
+#[test]
+fn land_unit_on_an_island_finishes_when_its_island_is_explored() {
+    let mut p = game(MapKind::Islands, MapSize::Small, 25);
+    let s = scout(&p);
+    let d = p.d();
+    assert!(!sovereign_sim::systems::movement::can_embark(&d, p.w(), 0), "no dock: no ferrying");
+    let reach = reachable(&p.w().map, Domain::Land, p.pos(s));
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    assert!(p.run_until(900.0, |p| !finished_events(p, s).is_empty()), "the scout finished its island");
+    let vis = &p.w().fog.vis[0];
+    let left = reach.iter().zip(vis.iter()).filter(|(r, v)| **r && **v == fog::UNEXPLORED).count();
+    assert_eq!(left, 0, "{left} reachable tiles left unexplored");
+    assert!(fog::explored_frac(p.w(), 0) < 0.9, "other islands stay unexplored");
+    assert_eq!(finished_events(&p, s), vec![true], "once, returning home");
+    assert!(p.run_until(240.0, |p| p.e(s).u().order == Order::Idle), "home and idle");
+    p.run(20.0);
+    assert_eq!(finished_events(&p, s).len(), 1);
+}
+
+/// With a dock the owner's land units may cross water on transports (movement
+/// auto-embarks them when that is shorter), but exploring still only targets land
+/// the unit can walk to: it never sets off across the sea, never loops, and still
+/// finishes when its island is done.
+#[test]
+fn explorers_with_ferries_do_not_loop() {
+    let mut p = game(MapKind::Islands, MapSize::Small, 25);
+    let s = scout(&p);
+    let d = p.d();
+    let cpos = p.pos(p.capital());
+    let o = p.dock_site(cpos).expect("a dock site");
+    p.g.world.spawn_building(&d, 0, p.bt("dock"), o, true);
+    assert!(sovereign_sim::systems::movement::can_embark(&d, p.w(), 0), "the dock allows ferrying");
+    let reach = reachable(&p.w().map, Domain::Land, p.pos(s));
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    let done = p.run_until(900.0, |p| {
+        if let Some(target) = explore_target(p, s) {
+            let i = (target.y as u32 * p.w().map.w + target.x as u32) as usize;
+            assert!(reach[i], "target {target:?} is not on the scout's island");
+        }
+        !finished_events(p, s).is_empty()
+    });
+    assert!(done, "finished its island");
+    assert_eq!(finished_events(&p, s), vec![true]);
+    assert!(p.run_until(240.0, |p| p.e(s).u().order == Order::Idle), "home and idle");
+    let left = reach.iter().zip(p.w().fog.vis[0].iter()).filter(|(r, v)| **r && **v == fog::UNEXPLORED).count();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn other_orders_replace_explore_and_explore_can_be_queued() {
+    let mut p = game(MapKind::Continental, MapSize::Tiny, 26);
+    let s = scout(&p);
+    let cpos = p.pos(p.capital());
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    p.run(5.0);
+    assert!(explore_target(&p, s).is_some());
+    let spot = walkable_near(p.w(), cpos + Vec2::new(5.0, 5.0));
+    p.cmd(Command::Move { units: vec![s], target: spot, queue: false, attack_move: false });
+    assert!(matches!(p.e(s).u().order, Order::Move { .. }), "move replaces explore");
+    assert!(p.e(s).u().queue.is_empty());
+    // a queued explore starts after the move
+    p.cmd(Command::Explore { units: vec![s], queue: true });
+    assert!(matches!(p.e(s).u().order, Order::Move { .. }));
+    assert_eq!(p.e(s).u().queue.len(), 1);
+    assert!(p.run_until(60.0, |p| matches!(p.e(s).u().order, Order::Explore { .. })), "explores after arriving");
+    // stop ends it
+    p.cmd(Command::Stop { units: vec![s] });
+    assert_eq!(p.e(s).u().order, Order::Idle);
+    // with an order queued behind it, a finished explore goes on with the queue
+    let mut st = setup(MapKind::Continental, MapSize::Tiny, 26, StartResources::Standard);
+    st.reveal_map = true;
+    let mut q = Pilot::new(st);
+    let s = scout(&q);
+    let spot = walkable_near(q.w(), q.pos(s) + Vec2::new(4.0, 0.0));
+    q.cmd(Command::Move { units: vec![s], target: spot, queue: false, attack_move: false });
+    q.cmd(Command::Explore { units: vec![s], queue: true });
+    q.cmd(Command::Move { units: vec![s], target: walkable_near(q.w(), spot + Vec2::new(0.0, 4.0)), queue: true, attack_move: false });
+    assert!(q.run_until(30.0, |q| !finished_events(q, s).is_empty()));
+    assert_eq!(finished_events(&q, s), vec![false], "a queued order follows instead of going home");
+    assert!(matches!(q.e(s).u().order, Order::Move { .. }) || q.e(s).u().order == Order::Idle);
+}
+
+#[test]
+fn garrisoned_or_dead_explorers_drop_the_order() {
+    let mut p = game(MapKind::Continental, MapSize::Tiny, 27);
+    let s = scout(&p);
+    let city = p.capital();
+    let d = p.d();
+    let ut = p.e(s).unit_type().unwrap();
+    let other = p.g.world.spawn_unit(&d, 0, ut, p.pos(s) + Vec2::new(1.0, 0.0));
+    p.cmd(Command::Explore { units: vec![s, other], queue: false });
+    p.run(3.0);
+    p.cmd(Command::Garrison { units: vec![s], target: city });
+    assert!(p.run_until(60.0, |p| p.e(s).u().garrisoned_in.is_some()), "garrisoned");
+    assert_eq!(p.e(s).u().order, Order::Idle);
+    p.cmd(Command::Ungarrison { building: city });
+    p.run(2.0);
+    assert_eq!(p.e(s).u().order, Order::Idle, "ejected units do not resume exploring");
+    // a dead explorer: the other one carries on
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    p.run(2.0);
+    p.g.world.kill(other, None);
+    p.run(5.0);
+    assert!(!p.alive(other));
+    assert!(explore_target(&p, s).is_some(), "the survivor keeps exploring");
+    p.g.world.kill(s, None);
+    p.run(2.0);
+    assert!(!p.alive(s));
+}
+
+#[test]
+fn explorers_avoid_known_towers() {
+    let mut p = game(MapKind::Continental, MapSize::Small, 28);
+    let s = scout(&p);
+    let d = p.d();
+    // an enemy tower in plain view, a little way off the city
+    let cpos = p.pos(p.capital());
+    let o = free_site(p.w(), cpos + Vec2::new(7.0, 5.0), 2);
+    let tower = p.g.world.spawn_building(&d, 1, p.bt("tower"), o, true);
+    fog::recompute(&d, &mut p.g.world);
+    assert!(p.w().fog.threats(0).iter().any(|t| t.id == tower), "the tower is remembered");
+    let zone = explore::threats(&d, p.w(), 0).into_iter().find(|t| t.pos == p.pos(tower)).expect("tower threat");
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    for _ in 0..(120 * d.rules.ticks_per_second) {
+        for (_, t, _) in step_watch(&mut p, &[s]) {
+            assert!(Map::center(t).distance(zone.pos) > zone.radius, "target {t:?} inside the tower's reach");
+        }
+    }
+    assert!(p.alive(s));
+}
+
+#[test]
+fn aggressive_explorers_defend_themselves_but_never_hunt() {
+    let mut st = setup(MapKind::Steppe, MapSize::Tiny, 29, StartResources::Standard);
+    st.attrition = false;
+    let mut p = Pilot::new(st);
+    let d = p.d();
+    let cpos = p.pos(p.capital());
+    let spot = walkable_near(p.w(), cpos + Vec2::new(if cpos.x < 64.0 { 14.0 } else { -14.0 }, 0.0));
+    let raider = p.g.world.spawn_unit(&d, 0, p.unit_type("raider"), spot);
+    // an enemy in sight that does not attack: no chase
+    let watcher = p.g.world.spawn_unit(&d, 1, p.unit_type("raider"), walkable_near(p.w(), spot + Vec2::new(0.0, 5.0)));
+    p.cmd_as(1, Command::SetStance { units: vec![watcher], stance: Stance::Passive });
+    p.cmd(Command::Explore { units: vec![raider], queue: false });
+    for _ in 0..60 {
+        p.step();
+        assert_eq!(p.e(raider).target, None, "an explorer does not hunt");
+    }
+    // an enemy attacks it: it fights back
+    let enemy = p.g.world.spawn_unit(&d, 1, p.unit_type("raider"), p.pos(raider) + Vec2::new(0.7, 0.0));
+    p.cmd_as(1, Command::Attack { units: vec![enemy], target: raider, queue: false });
+    let mut fought = false;
+    for _ in 0..(30 * d.rules.ticks_per_second) {
+        p.step();
+        if !p.alive(raider) || !p.alive(enemy) {
+            break;
+        }
+        fought |= p.e(raider).target == Some(enemy);
+    }
+    assert!(fought, "an attacked Aggressive explorer fights back");
+    assert!(p.run_until(60.0, |p| !p.alive(enemy) || !p.alive(raider)));
+    if p.alive(raider) {
+        // and then goes on exploring
+        p.run(2.0);
+        assert!(matches!(p.e(raider).u().order, Order::Explore { .. }), "{:?}", p.e(raider).u().order);
+    }
+    // a Passive explorer never fights back
+    let mut q = Pilot::new(setup(MapKind::Steppe, MapSize::Tiny, 29, StartResources::Standard));
+    let r2 = q.g.world.spawn_unit(&d, 0, q.unit_type("raider"), spot);
+    q.cmd(Command::SetStance { units: vec![r2], stance: Stance::Passive });
+    q.cmd(Command::Explore { units: vec![r2], queue: false });
+    let e2 = q.g.world.spawn_unit(&d, 1, q.unit_type("raider"), q.pos(r2) + Vec2::new(0.7, 0.0));
+    q.cmd_as(1, Command::Attack { units: vec![e2], target: r2, queue: false });
+    for _ in 0..100 {
+        q.step();
+        if !q.alive(r2) {
+            break;
+        }
+        assert_eq!(q.e(r2).target, None, "a Passive explorer never fights");
+    }
+}
+
+/// Explorers plus some fighting, scripted as a pure function of the world.
+fn explore_script(p: &mut Pilot) {
+    let t = p.w().tick;
+    if t == 1 {
+        let d = p.d();
+        let s = scout(p);
+        let ut = p.e(s).unit_type().unwrap();
+        let extra = p.g.world.spawn_unit(&d, 0, ut, p.pos(s) + Vec2::new(1.0, 0.0));
+        let raider = p.g.world.spawn_unit(&d, 0, p.unit_type("raider"), p.pos(s) + Vec2::new(0.0, 1.0));
+        p.g.command(0, Command::Explore { units: vec![s, extra, raider], queue: false });
+        let es = p.units_of(1, "scout");
+        p.g.command(1, Command::Explore { units: es, queue: false });
+    }
+}
+
+fn run_explore_script(p: &mut Pilot, until: u64) {
+    while p.w().tick < until && !p.g.is_over() {
+        explore_script(p);
+        p.step();
+    }
+}
+
+#[test]
+fn exploring_is_deterministic_across_save_load_and_threads() {
+    let mk = || Pilot::new(setup(MapKind::Rivers, MapSize::Tiny, 30, StartResources::Standard));
+    let mut a = mk();
+    run_explore_script(&mut a, 900);
+    let saved = a.g.save().expect("save");
+    let mut b = Pilot::from_game(Game::load(defs(), &saved).expect("load"));
+    assert_eq!(state_hash(&a.g), state_hash(&b.g));
+    for checkpoint in [901u64, 960, 1500, 2400] {
+        run_explore_script(&mut a, checkpoint);
+        run_explore_script(&mut b, checkpoint);
+        assert_eq!(state_hash(&a.g), state_hash(&b.g), "save/load run diverged by tick {checkpoint}");
+    }
+    let picks: u32 = a.w().owned(0).filter_map(|e| match e.unit.as_ref().map(|u| &u.order) {
+        Some(Order::Explore { picks, .. }) => Some(*picks as u32),
+        _ => None,
+    }).sum();
+    assert!(picks > 10, "the explorers really explored ({picks} picks)");
+    let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let many = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+    let ha = one.install(|| {
+        let mut p = mk();
+        run_explore_script(&mut p, 2000);
+        state_hash(&p.g)
+    });
+    let hb = many.install(|| {
+        let mut p = mk();
+        run_explore_script(&mut p, 2000);
+        state_hash(&p.g)
+    });
+    assert_eq!(ha, hb, "1-thread and 4-thread runs diverged");
+}
+
+/// Cost: 20 explorers of one player on a Huge map, from the start until they have
+/// explored the whole continent and walked home (the end of exploring runs the
+/// costliest, map-wide searches). Prints the cost of single searches, and the worst
+/// and mean tick with idle scouts and with exploring ones (the difference is the
+/// cost of exploring; on a busy machine both worst ticks carry scheduling noise).
+/// Run with `cargo test --release -p sovereign-sim --test explore -- --ignored
+/// --nocapture --test-threads=1`.
+#[test]
+#[ignore]
+fn twenty_explorers_on_a_huge_map_keep_ticks_small() {
+    // single searches: a fresh pick next to the city, one after a minute of
+    // exploring, and the map-wide search that ends exploring
+    let time_pick = |p: &Pilot, id: EntityId| -> (f64, usize, explore::Pick) {
+        let d = p.d();
+        let n = 20;
+        let mut v = Vec::new();
+        let mut last = (0, explore::Pick::Deferred);
+        for _ in 0..n {
+            let mut b = explore::Budget::new();
+            let t0 = Instant::now();
+            let pick = explore::pick(&d, p.w(), id, None, &mut b);
+            v.push(t0.elapsed().as_secs_f64() * 1000.0);
+            last = (b.spent, pick);
+        }
+        v.sort_by(f64::total_cmp);
+        (v[n / 2], last.0, last.1)
+    };
+    let mut p = game(MapKind::Continental, MapSize::Huge, 31);
+    let s = scout(&p);
+    let (t_start, n_start, _) = time_pick(&p, s);
+    p.cmd(Command::Explore { units: vec![s], queue: false });
+    p.run(60.0);
+    let (t_min, n_min, _) = time_pick(&p, s);
+    let mut st = setup(MapKind::Continental, MapSize::Huge, 31, StartResources::Standard);
+    st.reveal_map = true;
+    let r = Pilot::new(st);
+    let (t_done, n_done, pick) = time_pick(&r, scout(&r));
+    assert!(matches!(pick, explore::Pick::Done { home: Some(_) }));
+    println!(
+        "single searches (median of 20): first pick {t_start:.2} ms / {n_start} tiles; after a minute {t_min:.2} ms / {n_min} tiles; \
+         map-wide (done) {t_done:.2} ms / {n_done} tiles"
+    );
+
+    let run = |explore: bool| -> (f64, f64, u32, usize, f32) {
+        let mut p = game(MapKind::Continental, MapSize::Huge, 31);
+        let d = p.d();
+        let s = scout(&p);
+        let ut = p.e(s).unit_type().unwrap();
+        let mut ids = vec![s];
+        for k in 1..20 {
+            let a = k as f32 * 0.7;
+            ids.push(p.g.world.spawn_unit(&d, 0, ut, p.pos(s) + Vec2::new(a.cos(), a.sin()) * (1.0 + k as f32 * 0.1)));
+        }
+        if explore {
+            p.g.command(0, Command::Explore { units: ids.clone(), queue: false });
+        }
+        let ticks = 300 * d.rules.ticks_per_second;
+        let (mut worst, mut total) = (0.0f64, 0.0f64);
+        let mut picks = vec![0u16; ids.len()];
+        let mut finished = 0;
+        for _ in 0..ticks {
+            let t0 = Instant::now();
+            p.g.step();
+            let dt = t0.elapsed().as_secs_f64() * 1000.0;
+            finished += p.g.world.drain_events().iter().filter(|e| matches!(e, GameEvent::ExploreFinished { .. })).count();
+            worst = worst.max(dt);
+            total += dt;
+            for (k, id) in ids.iter().enumerate() {
+                if let Some(Order::Explore { picks: n, .. }) = p.g.world.entities.get(*id).map(|e| &e.u().order) {
+                    picks[k] = picks[k].max(*n);
+                }
+            }
+        }
+        let picks: u32 = picks.iter().map(|n| *n as u32).sum();
+        (worst, total / ticks as f64, picks, finished, fog::explored_frac(&p.g.world, 0))
+    };
+    let (w0, m0, ..) = run(false);
+    let (w1, m1, picks, finished, frac) = run(true);
+    println!(
+        "Huge Continental, 5 game minutes: 20 idle scouts worst tick {w0:.2} ms, mean {m0:.3} ms; 20 explorers worst {w1:.2} ms, \
+         mean {m1:.3} ms ({picks} picks, {finished} finished, {:.0}% of the map explored)",
+        frac * 100.0
+    );
+    assert_eq!(finished, 20, "every explorer finished the continent");
+    assert!(picks > 200, "{picks} picks");
+    assert!(t_done < 25.0 && t_start < 5.0, "single searches too slow");
+    assert!(w1 < w0 + 25.0, "worst tick {w1:.1} ms (idle {w0:.1} ms)");
+}

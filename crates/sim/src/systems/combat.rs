@@ -31,7 +31,10 @@
 //! * Behavior moves units; a unit only fires while its `vel` is ~0 (aircraft excepted).
 //!   Combat sets `Entity::target` for `Order::Attack`, for auto-acquired targets
 //!   (Idle / attack-move / Patrol / Attack-with-dead-target) and for `Order::Capture`
-//!   targets above the capture threshold; it clears it for other orders.
+//!   targets above the capture threshold; an exploring Aggressive military unit gets
+//!   targets within attack range + `DEFENSIVE_EXTRA_RANGE` only while it fights or
+//!   within `EXPLORE_DEFEND_SECS` of being hit (it defends itself, never hunts); it
+//!   clears it for other orders.
 //! * Combat owns the countdown of `BuildingState::disabled` (sabotage); production only reads it.
 //! * `Projectile::damage` is the attacker's *base* damage at fire time; bonuses and
 //!   armor are resolved per victim at impact (`source_kind` identifies the attack).
@@ -73,6 +76,9 @@ pub const PROJECTILE_HIT_RADIUS: f32 = 0.35;
 pub const MAX_VOLLEY: usize = 5;
 /// Defensive stance engages enemies within attack range + this.
 pub const DEFENSIVE_EXTRA_RANGE: f32 = 3.0;
+/// An Aggressive military explorer acquires targets (within attack range +
+/// `DEFENSIVE_EXTRA_RANGE`) only this long after it was last in combat.
+pub const EXPLORE_DEFEND_SECS: f32 = 2.0;
 /// Healing per second as a fraction of max hp.
 pub const GARRISON_HEAL_FRAC: f32 = 0.02;
 pub const CITY_HEAL_FRAC: f32 = 0.01;

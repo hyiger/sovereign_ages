@@ -50,6 +50,17 @@ pub enum Order {
     Trade { from: EntityId, to: EntityId, to_dest: bool },
     /// Work a rare resource deposit at a tile (caravans/merchants).
     WorkRare { tile: IVec2 },
+    /// Scout on its own (see `systems::explore`): head for unexplored land the unit
+    /// can reach, picking a new target whenever the current one is seen; when
+    /// nothing reachable is left, walk home (`returning`) and go idle.
+    /// `target` is the tile currently headed for (the home tile while returning);
+    /// `picks` counts the targets chosen so far (it seeds the next random choice).
+    Explore { target: Option<IVec2>, picks: u16, returning: bool },
+}
+
+impl Order {
+    /// A fresh explore order (no target picked yet).
+    pub const EXPLORE: Order = Order::Explore { target: None, picks: 0, returning: false };
 }
 
 /// Short-lived stat buff from an ability.
