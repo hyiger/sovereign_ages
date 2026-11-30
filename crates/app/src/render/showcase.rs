@@ -393,6 +393,8 @@ pub fn build(base: &Defs, fog: bool) -> Showcase {
             splash: 0.0,
             fx,
             arc,
+            source_kind: None,
+            age: 0.0,
         });
     };
     proj(uid("bow"), Vec2::new(10.0, 31.0), Vec2::new(18.0, 35.0), 0.4, AttackFx::Arrow, 1.2);

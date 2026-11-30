@@ -20,6 +20,8 @@ struct Running {
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
     last_frame: Instant,
+    /// Minimised or fully covered: stop the redraw loop instead of spinning a core.
+    occluded: bool,
 }
 
 pub struct App {
@@ -45,7 +47,7 @@ impl ApplicationHandler for App {
         if self.running.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("Sovereign Ages").with_inner_size(LogicalSize::new(1600.0, 960.0));
+        let attrs = Window::default_attributes().with_title("Sovereign Ages").with_inner_size(LogicalSize::new(1600.0, 960.0)).with_min_inner_size(LogicalSize::new(1024.0, 680.0));
         let window = Arc::new(el.create_window(attrs).expect("create window"));
         let instance = Gpu::new_instance();
         let surface = instance.create_surface(window.clone()).expect("create surface");
@@ -70,7 +72,7 @@ impl ApplicationHandler for App {
             Some(gpu.device.limits().max_texture_dimension_2d as usize),
         );
         self.client.screen = glam::Vec2::new(config.width as f32, config.height as f32);
-        self.running = Some(Running { window, surface, config, gpu, renderer, egui_ctx, egui_state, last_frame: Instant::now() });
+        self.running = Some(Running { window, surface, config, gpu, renderer, egui_ctx, egui_state, last_frame: Instant::now(), occluded: false });
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -79,6 +81,14 @@ impl ApplicationHandler for App {
         self.client.on_event(&event, resp.consumed);
         match event {
             WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Occluded(occluded) => {
+                r.occluded = occluded;
+                el.set_control_flow(if occluded { ControlFlow::Wait } else { ControlFlow::Poll });
+                if !occluded {
+                    r.last_frame = Instant::now();
+                    r.window.request_redraw();
+                }
+            }
             WindowEvent::Resized(size) => {
                 r.config.width = size.width.max(1);
                 r.config.height = size.height.max(1);
@@ -133,7 +143,7 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
-        if let Some(r) = &self.running {
+        if let Some(r) = self.running.as_ref().filter(|r| !r.occluded) {
             r.window.request_redraw();
         }
     }
