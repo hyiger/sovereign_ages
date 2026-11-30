@@ -6,6 +6,8 @@ use super::style::{self, pal};
 use crate::client::Session;
 use egui::{Align2, RichText, Sense, Vec2};
 use sovereign_sim::prelude::*;
+use sovereign_sim::systems::economy::{self, Market};
+use sovereign_sim::systems::production;
 
 pub fn draw(ctx: &egui::Context, s: &mut Session, defs: &Defs) {
     if s.hud.show_tech {
@@ -44,17 +46,16 @@ enum TechState {
 
 fn tech_state(defs: &Defs, w: &World, viewer: PlayerId, t: TechId) -> TechState {
     let p = w.player(viewer);
-    let td = defs.tech(t);
     if p.has_tech(t) {
         TechState::Done
     } else if p.researching.get(t.idx()).copied().unwrap_or(false) {
         TechState::Researching
-    } else if td.era > p.era {
-        TechState::Locked(defs.eras.get(td.era as usize).map_or("later era", |e| e.name.as_str()).to_string())
-    } else if let Some(r) = defs.tech_requires[t.idx()].iter().find(|r| !p.has_tech(**r)) {
-        TechState::Locked(format!("needs {}", defs.tech(*r).name))
     } else {
-        TechState::Available
+        // the simulation's own reason (era, prerequisites, line availability)
+        match production::tech_status(defs, w, viewer, t) {
+            Ok(()) => TechState::Available,
+            Err(e) => TechState::Locked(e),
+        }
     }
 }
 
@@ -242,6 +243,8 @@ fn government(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut bool
         let w = &s.game.world;
         let p = w.player(viewer);
         let max_tier = defs.governments.iter().map(|g| g.tier).max().unwrap_or(0);
+        let has_seat = production::government_seat(defs, w, viewer).is_some();
+        let seat_name = defs.buildings.iter().find(|b| b.government_seat).map_or("government seat", |b| b.name.as_str());
         egui::Window::new(title("Choose a Government"))
             .id(egui::Id::unique("gov-window"))
             .open(open)
@@ -250,6 +253,9 @@ fn government(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut bool
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(RichText::new("Adopting a government replaces the current one and grants its leader. Civic research unlocks higher tiers.").color(pal::TEXT_DIM));
+                if !has_seat {
+                    ui.label(RichText::new(format!("Requires a completed {seat_name}.")).color(pal::RED));
+                }
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 170.0).max(200.0)).show(ui, |ui| {
                     for tier in 1..=max_tier.max(1) {
@@ -280,8 +286,21 @@ fn government(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut bool
                                         }
                                         ui.add_space(4.0);
                                         let label = if current { "Current government" } else { "Adopt" };
-                                        let btn = ui.add_enabled(unlocked && !current, egui::Button::new(label));
-                                        let btn = if unlocked { btn } else { btn.on_disabled_hover_text(format!("Requires Civic research (tier {tier})")) };
+                                        let why = if current {
+                                            None
+                                        } else if !unlocked {
+                                            Some(format!("Requires Civic research (tier {tier})"))
+                                        } else if !has_seat {
+                                            Some(format!("Requires a completed {seat_name}"))
+                                        } else {
+                                            None
+                                        };
+                                        let btn = ui.add_enabled(!current && why.is_none(), egui::Button::new(label));
+                                        crate::ui::style::tag(ui.ctx(), &format!("gov-adopt:{}", g.id), btn.rect);
+                                        let btn = match why {
+                                            Some(w) => btn.on_disabled_hover_text(w),
+                                            None => btn,
+                                        };
                                         if btn.clicked() {
                                             choose = Some(gid);
                                         }
@@ -305,6 +324,8 @@ fn market(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut bool) {
     {
         let w = &s.game.world;
         let p = w.player(viewer);
+        let lot = economy::LOT;
+        let can_trade = economy::has_market(defs, w, viewer);
         egui::Window::new(title("Market"))
             .id(egui::Id::unique("market-window"))
             .open(open)
@@ -316,29 +337,43 @@ fn market(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut bool) {
                     style::res_icon(ui, Resource::Gold, 18.0);
                     ui.label(RichText::new(format!("{:.0} Gold", p.res.gold)).strong());
                 });
-                ui.label(RichText::new("Trade in lots of 100. Prices rise as you buy and fall as you sell.").small().color(pal::TEXT_DIM));
+                ui.label(RichText::new(format!("Trade in lots of {lot:.0}. Prices rise as you buy and fall as you sell.")).small().color(pal::TEXT_DIM));
+                if !can_trade {
+                    ui.label(RichText::new("Requires a completed Market.").color(pal::RED));
+                }
                 ui.add_space(4.0);
                 egui::Grid::new("market-grid").num_columns(5).spacing([12.0, 6.0]).show(ui, |ui| {
-                    for h in ["", "Stock", "Buy 100", "Sell 100", ""] {
+                    for h in ["", "Stock", &format!("Buy {lot:.0}"), &format!("Sell {lot:.0}"), ""] {
                         ui.label(RichText::new(h).small().color(pal::BRONZE));
                     }
                     ui.end_row();
-                    for r in [Resource::Food, Resource::Timber, Resource::Ore, Resource::Fuel] {
+                    for r in Resource::ALL.into_iter().filter(|r| Market::tradeable(*r)) {
                         ui.horizontal(|ui| {
                             style::res_icon(ui, r, 18.0);
                             ui.label(r.name());
                         });
                         ui.label(format!("{:.0}", p.res[r]));
-                        let buy = w.market.buy[r];
-                        let sell = w.market.sell[r];
-                        if ui.add_enabled(p.res.gold >= buy, egui::Button::new(format!("{buy:.0} g"))).on_hover_text(format!("Buy 100 {} for {buy:.0} Gold", r.name())).clicked() {
-                            cmd = Some(Command::MarketBuy { res: r, amount: 100.0 });
+                        // what `market_buy` / `market_sell` would actually charge and pay
+                        // (nation and wonder price bonuses included)
+                        let buy = economy::market_quote_buy(defs, w, viewer, r, lot).unwrap_or(f32::INFINITY);
+                        let sell = economy::market_quote_sell(defs, w, viewer, r, lot).unwrap_or(0.0);
+                        let buy_ok = can_trade && p.res.gold + 1e-4 >= buy;
+                        let b = ui.add_enabled(buy_ok, egui::Button::new(format!("{buy:.0} g")));
+                        style::tag(ui.ctx(), &format!("market-buy:{}", r.name()), b.rect);
+                        let b = if buy_ok { b.on_hover_text(format!("Buy {lot:.0} {} for {buy:.0} Gold", r.name())) } else { b.on_disabled_hover_text(if can_trade { format!("Need {buy:.0} Gold") } else { "Requires a completed Market".into() }) };
+                        if b.clicked() {
+                            cmd = Some(Command::MarketBuy { res: r, amount: lot });
                         }
-                        if ui.add_enabled(p.res[r] >= 100.0, egui::Button::new(format!("{sell:.0} g"))).on_hover_text(format!("Sell 100 {} for {sell:.0} Gold", r.name())).clicked() {
-                            cmd = Some(Command::MarketSell { res: r, amount: 100.0 });
+                        let sell_ok = can_trade && p.res[r] + 1e-4 >= lot;
+                        let b = ui.add_enabled(sell_ok, egui::Button::new(format!("{sell:.0} g")));
+                        style::tag(ui.ctx(), &format!("market-sell:{}", r.name()), b.rect);
+                        let b = if sell_ok { b.on_hover_text(format!("Sell {lot:.0} {} for {sell:.0} Gold", r.name())) } else { b.on_disabled_hover_text(if can_trade { format!("Need {lot:.0} {}", r.name()) } else { "Requires a completed Market".into() }) };
+                        if b.clicked() {
+                            cmd = Some(Command::MarketSell { res: r, amount: lot });
                         }
-                        let base = defs.rules.market_base_price.max(1.0);
-                        let rel = buy / base;
+                        // price trend relative to the base the market recovers toward
+                        let base = if w.market.base[r] > 0.0 { w.market.base[r] } else { defs.rules.market_base_price.max(1.0) };
+                        let rel = w.market.buy_price(r) / base;
                         let trend = if rel > 1.1 {
                             RichText::new("▲ high").color(pal::RED)
                         } else if rel < 0.9 {
@@ -346,7 +381,7 @@ fn market(ctx: &egui::Context, s: &mut Session, defs: &Defs, open: &mut bool) {
                         } else {
                             RichText::new("— fair").color(pal::TEXT_DIM)
                         };
-                        ui.label(trend.small());
+                        ui.label(trend.small()).on_hover_text(format!("Market price {:.0} (sale {:.0}); recovers toward {base:.0}", w.market.buy_price(r), w.market.sell_price(r)));
                         ui.end_row();
                     }
                 });

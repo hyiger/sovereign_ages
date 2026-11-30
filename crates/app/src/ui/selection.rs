@@ -6,6 +6,7 @@ use super::style::{self, pal, CmdGlyph};
 use crate::client::Session;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use sovereign_sim::prelude::*;
+use sovereign_sim::systems::{economy, production};
 
 pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs) {
     let sel: Vec<EntityId> = s.selection.iter().copied().filter(|id| s.game.world.entities.alive(*id)).collect();
@@ -206,14 +207,19 @@ fn single(ui: &mut Ui, s: &mut Session, defs: &Defs, id: EntityId) {
                     // worker and garrison counts of rival buildings are hidden information
                     let friendly = w.is_friendly(s.viewer, e.owner);
                     ui.horizontal_wrapped(|ui| {
-                        if let Some(g) = bd.gather.as_ref().filter(|_| friendly) {
-                            if g.max_workers > 0 {
-                                if let Some(r) = g.resource {
-                                    style::res_icon(ui, r, 16.0);
-                                }
-                                ui.label(format!("Workers {}/{}", bs.workers.len(), g.max_workers)).on_hover_text("Assign workers by right-clicking this building with civilians selected");
-                                ui.add_space(6.0);
+                        if let Some(g) = bd.gather.as_ref().filter(|_| friendly && bs.constructed) {
+                            // live workers only (members whose order still targets this building)
+                            let n = economy::worker_count(w, id);
+                            if let Some(r) = g.resource {
+                                style::res_icon(ui, r, 16.0);
                             }
+                            let txt = if g.max_workers > 0 { format!("Workers {n}/{}", g.max_workers) } else { format!("Workers {n}") };
+                            ui.label(txt).on_hover_text("Assign workers by right-clicking this building with civilians selected");
+                            let eff = economy::building_efficiency(defs, w, id);
+                            if eff < 0.999 {
+                                ui.label(RichText::new(format!("{:.0}% efficiency", eff * 100.0)).color(pal::AMBER)).on_hover_text("Lumber camps need forest within their work radius");
+                            }
+                            ui.add_space(6.0);
                         }
                         let gcap = w.building_type_stat(defs, e.owner, bt, BuildingStat::Garrison);
                         if gcap >= 1.0 && friendly {
@@ -256,13 +262,10 @@ fn single(ui: &mut Ui, s: &mut Session, defs: &Defs, id: EntityId) {
     }
 }
 
+/// Seconds a queue item takes (`production::item_time`; items that can no longer
+/// complete count as instant so their bars and timers stay finite).
 pub fn item_time(defs: &Defs, w: &World, owner: PlayerId, item: &ProdItem) -> f32 {
-    match item {
-        ProdItem::Train(line) => w.player(owner).line_unit(defs, *line).map_or(1.0, |u| w.train_time(defs, owner, u)),
-        ProdItem::Research(t) => w.tech_time(defs, owner, *t),
-        ProdItem::AdvanceEra => w.era_time(defs, owner),
-    }
-    .max(0.01)
+    production::item_time(defs, w, owner, *item).unwrap_or(0.0).max(0.01)
 }
 
 pub fn item_name(defs: &Defs, w: &World, owner: PlayerId, item: &ProdItem) -> String {
@@ -311,7 +314,7 @@ fn queue_row(ui: &mut Ui, w: &World, defs: &Defs, e: &Entity) -> Option<usize> {
             paint_item(p, r.shrink(size * 0.18), defs, w, e.owner, item);
             let total = item_time(defs, w, e.owner, item);
             if i == 0 {
-                let frac = (bs.prod_progress / total).clamp(0.0, 1.0);
+                let frac = production::queue_progress(defs, w, e.id);
                 let br = Rect::from_min_max(Pos2::new(r.left() + 2.0, r.bottom() - 5.0), Pos2::new(r.right() - 2.0, r.bottom() - 2.0));
                 style::paint_bar(p, br, frac, pal::GOLD, None);
             }

@@ -1,4 +1,10 @@
 //! Windowed runtime: winit event loop, surface management, frame pacing.
+//!
+//! macOS notes: Retina scaling comes from the window scale factor (egui's
+//! pixels_per_point; the 3D scene renders at full physical resolution); Cmd+Q
+//! is handled by winit's default app menu (and `Client`); Ctrl+Cmd+F / F11
+//! toggle fullscreen; a hidden (occluded/minimised) window stops redrawing and
+//! pauses the match until it is shown again.
 
 use crate::client::Client;
 use crate::gpu::Gpu;
@@ -9,7 +15,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 struct Running {
     window: Arc<Window>,
@@ -83,6 +89,8 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Occluded(occluded) => {
                 r.occluded = occluded;
+                // pause the match while nobody can see it (resumes when shown)
+                self.client.set_occluded(occluded);
                 el.set_control_flow(if occluded { ControlFlow::Wait } else { ControlFlow::Poll });
                 if !occluded {
                     r.last_frame = Instant::now();
@@ -97,11 +105,6 @@ impl ApplicationHandler for App {
                 self.client.screen = glam::Vec2::new(r.config.width as f32, r.config.height as f32);
             }
             WindowEvent::RedrawRequested => {
-                let now = Instant::now();
-                let dt = (now - r.last_frame).as_secs_f32();
-                r.last_frame = now;
-                self.client.pixels_per_point = r.window.scale_factor() as f32;
-                self.client.update(dt);
                 if self.client.quit_requested {
                     el.exit();
                     return;
@@ -110,6 +113,8 @@ impl ApplicationHandler for App {
                 // skipped (common on macOS while the window is still appearing),
                 // egui's texture uploads for this pass would otherwise be lost and
                 // later partial updates would hit unallocated textures.
+                // The simulation only advances for frames that are drawn, so a
+                // skipped frame neither loses events nor moves time unseen.
                 let frame = match r.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
                     wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -121,9 +126,22 @@ impl ApplicationHandler for App {
                     }
                     _ => return,
                 };
+                let now = Instant::now();
+                let dt = (now - r.last_frame).as_secs_f32();
+                r.last_frame = now;
+                self.client.pixels_per_point = r.window.scale_factor() as f32;
+                self.client.update(dt);
                 let raw = r.egui_state.take_egui_input(&r.window);
                 let client = &mut self.client;
                 let out = r.egui_ctx.run_pass(raw, |ctx| client.ui(ctx));
+                if std::mem::take(&mut self.client.toggle_fullscreen) {
+                    let full = r.window.fullscreen().is_some();
+                    r.window.set_fullscreen(if full { None } else { Some(Fullscreen::Borderless(None)) });
+                }
+                if self.client.quit_requested {
+                    el.exit();
+                    return;
+                }
                 r.egui_state.handle_platform_output(&r.window, out.platform_output);
                 let primitives = r.egui_ctx.tessellate(out.shapes, out.pixels_per_point);
                 let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -140,6 +158,10 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.client.on_exit();
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {

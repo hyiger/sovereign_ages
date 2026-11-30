@@ -427,10 +427,13 @@ impl Renderer {
             let mut pass = pass.forget_lifetime();
             self.egui.render(&mut pass, &ui.primitives, &sd);
         }
+        gpu.queue.submit(cmd_bufs.into_iter().chain(std::iter::once(encoder.finish())));
+        // Free only after submitting: this pass may still draw a texture whose handle
+        // was dropped during it (e.g. the minimap when "Quit to Menu" ends the match),
+        // and a destroyed texture in a submitted command buffer is a validation error.
         for id in &ui.textures.free {
             self.egui.free_texture(id);
         }
         ui.textures.clear();
-        gpu.queue.submit(cmd_bufs.into_iter().chain(std::iter::once(encoder.finish())));
     }
 }

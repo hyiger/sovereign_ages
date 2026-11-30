@@ -30,6 +30,53 @@ pub enum Screen {
     PostGame,
 }
 
+/// How a match ended for the local viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultKind {
+    Victory,
+    Defeat,
+    Draw,
+    /// A spectator watched the match end.
+    Over,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchResult {
+    pub kind: ResultKind,
+    /// Player-facing explanation (e.g. "Conquest — every rival nation has fallen").
+    pub reason: String,
+}
+
+impl MatchResult {
+    pub fn title(&self) -> &'static str {
+        match self.kind {
+            ResultKind::Victory => "VICTORY",
+            ResultKind::Defeat => "DEFEAT",
+            ResultKind::Draw => "DRAW",
+            ResultKind::Over => "MATCH OVER",
+        }
+    }
+}
+
+/// Player-facing text for `Outcome::reason` (the `victory::REASON_*` keys).
+pub fn outcome_text(reason: &str, kind: ResultKind, winners: &str) -> String {
+    use sovereign_sim::systems::victory::*;
+    match (reason, kind) {
+        (REASON_CONQUEST, ResultKind::Victory) => "Conquest — every rival nation has fallen".to_string(),
+        (REASON_CONQUEST, ResultKind::Defeat) => "Conquest — your nation has fallen".to_string(),
+        (REASON_CONQUEST, ResultKind::Draw) => "No nation is left standing".to_string(),
+        (REASON_CONQUEST, _) => format!("Conquest — {winners} rule the land"),
+        (REASON_TERRITORY, ResultKind::Victory) => "Territory — your borders held the land long enough".to_string(),
+        (REASON_TERRITORY, _) => format!("Territory — {winners} held the land long enough"),
+        (REASON_WONDER, ResultKind::Victory) => "Wonders — your monuments outshine the world".to_string(),
+        (REASON_WONDER, _) => format!("Wonders — {winners} raised the greatest monuments"),
+        (REASON_TIME_LIMIT, ResultKind::Draw) => "Time limit — the scores are tied".to_string(),
+        (REASON_TIME_LIMIT, ResultKind::Victory) => "Time limit — yours is the highest score".to_string(),
+        (REASON_TIME_LIMIT, _) => format!("Time limit — {winners} had the highest score"),
+        (other, _) => other.to_string(),
+    }
+}
+
 pub struct Session {
     pub game: Game,
     pub camera: Camera,
@@ -50,6 +97,8 @@ pub struct Session {
     pub resigned: bool,
     /// The end-of-match banner has been dismissed.
     pub outcome_seen: bool,
+    /// Paused automatically because the window was hidden (resumes when shown).
+    pub auto_paused: bool,
 }
 
 impl Session {
@@ -76,6 +125,7 @@ impl Session {
             menu_open: false,
             resigned: false,
             outcome_seen: false,
+            auto_paused: false,
         }
     }
 
@@ -93,17 +143,34 @@ impl Session {
         self.game.world.player(self.viewer).team
     }
 
-    /// Match result from the local player's point of view: (won, headline reason).
-    pub fn result(&self) -> Option<(bool, String)> {
-        if let Some(o) = &self.game.world.outcome {
-            let won = o.winning_team == Some(self.human_team());
-            return Some((won, o.reason.clone()));
+    /// Names of the players on `team` ("A and B").
+    fn team_names(&self, team: u8) -> String {
+        let names: Vec<&str> = self.game.world.players.iter().filter(|p| p.team == team && !matches!(p.controller, Controller::None)).map(|p| p.name.as_str()).collect();
+        match names.len() {
+            0 => "nobody".into(),
+            1 => names[0].to_string(),
+            n => format!("{} and {}", names[..n - 1].join(", "), names[n - 1]),
         }
+    }
+
+    /// Match result from the local viewer's point of view (spectators see who won).
+    pub fn result(&self) -> Option<MatchResult> {
+        // conceding ends the match for the local player whatever the outcome says next
         if self.resigned {
-            return Some((false, "You resigned.".into()));
+            return Some(MatchResult { kind: ResultKind::Defeat, reason: if self.campaign_battle { "You retreated from the field.".into() } else { "You resigned.".into() } });
         }
-        if !self.game.world.player(self.viewer).alive && !self.game.world.player(self.viewer).is_ai() {
-            return Some((false, "Your nation has fallen.".into()));
+        if let Some(o) = &self.game.world.outcome {
+            let kind = match o.winning_team {
+                None => ResultKind::Draw,
+                Some(_) if self.spectating() => ResultKind::Over,
+                Some(t) if t == self.human_team() => ResultKind::Victory,
+                Some(_) => ResultKind::Defeat,
+            };
+            let winners = o.winning_team.map(|t| self.team_names(t)).unwrap_or_default();
+            return Some(MatchResult { kind, reason: outcome_text(&o.reason, kind, &winners) });
+        }
+        if !self.game.world.player(self.viewer).alive && !self.spectating() {
+            return Some(MatchResult { kind: ResultKind::Defeat, reason: "Your nation has fallen.".into() });
         }
         None
     }
@@ -140,6 +207,8 @@ pub struct Client {
     pub campaign: Option<CampaignScreen>,
     /// Short status line on menus (e.g. load errors).
     pub status: Option<(String, bool)>,
+    /// The platform layer should toggle fullscreen (Ctrl+Cmd+F / F11).
+    pub toggle_fullscreen: bool,
     last_dt: f32,
     fps: f32,
     applied_scale: f32,
@@ -166,6 +235,7 @@ impl Client {
             setup,
             campaign: None,
             status: None,
+            toggle_fullscreen: false,
             last_dt: 1.0 / 60.0,
             fps: 60.0,
             applied_scale: 1.0,
@@ -186,7 +256,69 @@ impl Client {
             s.campaign_battle = true;
             // forts beside capitals, era head starts and other campaign-card effects
             sovereign_sim::campaign::apply_battle_scenario(&self.defs, &mut s.game.world);
+            // head starts change mods; new forts change borders and vision
+            let w = &mut s.game.world;
+            w.refresh_mods(&self.defs);
+            sovereign_sim::systems::territory::update(&self.defs, w);
+            sovereign_sim::systems::fog::update(&self.defs, w);
         }
+        self.save_campaign();
+    }
+
+    /// Persist the Grand Campaign in progress (finished campaigns are removed).
+    pub fn save_campaign(&mut self) {
+        let Some(path) = campaign_path() else { return };
+        let Some(c) = self.campaign.as_ref() else { return };
+        if c.campaign.status != sovereign_sim::campaign::CampaignStatus::Ongoing {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        let Some(text) = c.save_string() else { return };
+        if let Some(d) = path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let tmp = path.with_extension("ron.tmp");
+        if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &path)) {
+            eprintln!("[campaign] could not save {}: {e}", path.display());
+        }
+    }
+
+    /// Resume the saved Grand Campaign, if there is one.
+    fn load_campaign(&mut self) -> Option<CampaignScreen> {
+        let path = campaign_path()?;
+        let text = std::fs::read_to_string(&path).ok()?;
+        match CampaignScreen::load(&self.defs, &text) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                self.status = Some((format!("Saved campaign could not be loaded: {e}"), false));
+                None
+            }
+        }
+    }
+
+    /// Is there a campaign to continue (in memory or saved)?
+    pub fn has_campaign(&self) -> bool {
+        self.campaign.is_some() || campaign_path().is_some_and(|p| p.exists())
+    }
+
+    /// Called when the window is hidden or shown again: an in-game match pauses
+    /// while nobody can see it and resumes when the window comes back.
+    pub fn set_occluded(&mut self, occluded: bool) {
+        if let Some(s) = self.session.as_mut() {
+            if occluded && !s.paused && self.mode == Screen::InGame {
+                s.paused = true;
+                s.auto_paused = true;
+            } else if !occluded && s.auto_paused {
+                s.paused = false;
+                s.auto_paused = false;
+            }
+            s.accumulator = 0.0;
+        }
+    }
+
+    /// The application is closing: keep the campaign in progress.
+    pub fn on_exit(&mut self) {
+        self.save_campaign();
     }
 
     /// End a campaign battle: report the result and return to the strategic map.
@@ -196,6 +328,7 @@ impl Client {
                 c.battle_finished(s.winning_team(), s.human_team());
             }
         }
+        self.save_campaign();
         self.mode = if self.campaign.is_some() { Screen::Campaign } else { Screen::MainMenu };
     }
 
@@ -210,7 +343,9 @@ impl Client {
     }
 
     pub(crate) fn load_game(&mut self, path: &std::path::Path) -> Result<(), String> {
-        let (game, viewer) = saves::load(self.defs.clone(), path)?;
+        let (mut game, viewer) = saves::load(self.defs.clone(), path)?;
+        // the spatial index is not saved; the UI queries it (stealth detection) before the first tick
+        game.world.rebuild_spatial(&self.defs);
         let mut s = Session::from_game(game, viewer);
         s.speed = self.settings.default_speed;
         self.session = Some(s);
@@ -276,6 +411,8 @@ impl Client {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
+        crate::ui::style::clear_tags(ctx);
+        self.global_shortcuts(ctx);
         // UI scale from settings, limited so the HUD (~1000×640 points) always fits the window
         let native = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.25);
         let fit = (self.screen.x / native / 1000.0).min(self.screen.y / native / 640.0);
@@ -318,13 +455,16 @@ impl Client {
 
         match self.mode {
             Screen::MainMenu => {
-                let has_campaign = self.campaign.is_some();
+                let has_campaign = self.has_campaign();
                 match menu::main_menu(ctx, has_campaign, self.status.as_ref(), overlay) {
                     Some(MenuAction::NewSkirmish) => {
                         self.status = None;
                         self.mode = Screen::Setup;
                     }
                     Some(MenuAction::Campaign) => {
+                        if self.campaign.is_none() {
+                            self.campaign = self.load_campaign();
+                        }
                         if self.campaign.is_none() {
                             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(7);
                             self.campaign = Some(CampaignScreen::new(&self.defs, seed));
@@ -350,7 +490,14 @@ impl Client {
                 };
                 match action {
                     Some(CampaignAction::StartBattle { setup, viewer }) => self.start_campaign_battle(setup, viewer),
-                    Some(CampaignAction::ExitToMenu) => self.mode = Screen::MainMenu,
+                    Some(CampaignAction::ExitToMenu) => {
+                        // "Save & Exit" (or the end of the campaign: then it is cleared)
+                        self.save_campaign();
+                        if self.campaign.as_ref().is_some_and(|c| c.campaign.status != sovereign_sim::campaign::CampaignStatus::Ongoing) {
+                            self.campaign = None;
+                        }
+                        self.mode = Screen::MainMenu;
+                    }
                     None => {}
                 }
             }
@@ -404,9 +551,9 @@ impl Client {
                 None => {}
             }
         }
-        if let (Some((won, reason)), false) = (result, s.outcome_seen) {
+        if let (Some(res), false) = (result, s.outcome_seen) {
             blocked = true;
-            match menu::outcome_banner(ctx, won, &reason, s.campaign_battle) {
+            match menu::outcome_banner(ctx, &res, s.campaign_battle) {
                 Some(PostAction::Menu) => {
                     s.outcome_seen = true;
                     self.mode = Screen::PostGame;
@@ -444,6 +591,29 @@ impl Client {
         }
     }
 
+    /// Application-wide keys: Cmd+Q quits (also handled by the macOS app menu),
+    /// Ctrl+Cmd+F (macOS) or F11 toggles fullscreen.
+    fn global_shortcuts(&mut self, ctx: &egui::Context) {
+        let keys: Vec<(egui::Key, egui::Modifiers)> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+                .collect()
+        });
+        for (key, m) in keys {
+            if key == egui::Key::Q && m.mac_cmd && !m.shift && !m.alt {
+                self.quit_requested = true;
+            }
+            if key == egui::Key::F11 || (key == egui::Key::F && m.mac_cmd && m.ctrl) {
+                self.toggle_fullscreen = true;
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key)));
+            }
+        }
+    }
+
     pub fn scene(&self) -> Option<SceneParams<'_>> {
         if self.mode != Screen::InGame {
             return None;
@@ -466,4 +636,9 @@ impl Client {
 pub fn fmt_time(t: f32) -> String {
     let s = t as u32;
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+}
+
+/// Where the Grand Campaign in progress is kept between sessions.
+pub fn campaign_path() -> Option<std::path::PathBuf> {
+    settings::data_dir().map(|d| d.join("campaign.ron"))
 }

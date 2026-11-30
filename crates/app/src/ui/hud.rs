@@ -8,6 +8,7 @@ use crate::client::Session;
 use crate::input;
 use egui::{Align2, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use sovereign_sim::prelude::*;
+use sovereign_sim::systems::economy;
 
 pub const TOP_H: f32 = 40.0;
 pub const BOTTOM_H: f32 = 204.0;
@@ -233,7 +234,7 @@ fn top_bar(ctx: &egui::Context, s: &mut Session, defs: &Defs, settings: &super::
         let cell_w = ((rect.width() - 420.0) / 7.0).clamp(84.0, 112.0);
         for r in Resource::ALL {
             let cell = Rect::from_min_size(Pos2::new(x, rect.top() + 3.0), Vec2::new(cell_w - 4.0, TOP_H - 6.0));
-            resource_cell(ui, cell, defs, pl, r);
+            resource_cell(ui, cell, w, s.viewer, r);
             x += cell_w;
         }
         // population
@@ -342,32 +343,35 @@ fn era_progress(defs: &Defs, w: &World, viewer: PlayerId) -> Option<(f32, String
     Some((best.unwrap_or(0.0).clamp(0.0, 1.0), next))
 }
 
-fn resource_cell(ui: &mut egui::Ui, cell: Rect, defs: &Defs, pl: &PlayerState, r: Resource) {
+fn resource_cell(ui: &mut egui::Ui, cell: Rect, w: &World, viewer: PlayerId, r: Resource) {
+    let pl = w.player(viewer);
     let p = ui.painter();
     let icon = Rect::from_center_size(Pos2::new(cell.left() + 12.0, cell.center().y), Vec2::splat(22.0));
     style::paint_res_icon(p, icon, r);
     let amount = pl.res[r];
     p.text(Pos2::new(cell.left() + 27.0, cell.top() + 10.0), Align2::LEFT_CENTER, format!("{:.0}", amount.floor()), FontId::proportional(16.0), pal::TEXT);
+    // credited income per minute: gathering after caps + trickle + trade + rares
     let rate = pl.income_rate[r];
+    let raw = economy::raw_gather_rate(w, viewer)[r];
     let cap = pl.mods.gather_cap[r.idx()];
     let trickle = pl.mods.income[r.idx()];
-    let at_cap = cap > 0.0 && rate >= cap - 0.5;
+    let at_cap = economy::at_cap(w, viewer, r);
     let rate_col = if at_cap { pal::AMBER } else { pal::TEXT_DIM };
-    let rt = p.text(Pos2::new(cell.left() + 27.0, cell.bottom() - 7.0), Align2::LEFT_CENTER, format!("+{:.0}", rate + trickle), FontId::proportional(11.0), rate_col);
+    let rt = p.text(Pos2::new(cell.left() + 27.0, cell.bottom() - 7.0), Align2::LEFT_CENTER, format!("+{:.0}", rate.max(0.0)), FontId::proportional(11.0), rate_col);
     p.text(Pos2::new(rt.right() + 2.0, cell.bottom() - 7.0), Align2::LEFT_CENTER, format!("/ {cap:.0}"), FontId::proportional(10.0), if at_cap { pal::AMBER } else { pal::TEXT_FAINT });
-    let _ = defs;
     ui.interact(cell, Id::unique(("res-cell", r.idx())), Sense::hover()).on_hover_ui(|ui| {
         ui.horizontal(|ui| {
             style::res_icon(ui, r, 18.0);
             ui.label(RichText::new(r.name()).strong().color(style::res_color(r)));
         });
         ui.label(format!("Stockpile: {amount:.0}"));
-        ui.label(format!("Gathering {rate:.0}/min of a {cap:.0}/min cap"));
+        ui.label(format!("Income: {:.0}/min", rate.max(0.0)));
+        ui.label(format!("Gathering {raw:.0}/min of a {cap:.0}/min cap"));
         if trickle > 0.0 {
             ui.label(format!("Trickle income: +{trickle:.0}/min (not capped)"));
         }
         if at_cap {
-            ui.label(RichText::new("At the gather cap — extra workers are wasted. Research Commerce to raise it.").color(pal::AMBER));
+            ui.label(RichText::new(format!("At the gather cap — {:.0}/min is wasted. Research Commerce to raise it.", (raw - cap).max(0.0))).color(pal::AMBER));
         } else {
             ui.label(RichText::new("Income beyond the per-minute cap is lost. Commerce research raises caps.").color(pal::TEXT_DIM).small());
         }
@@ -381,19 +385,8 @@ fn pop_cell(ui: &mut egui::Ui, cell: Rect, defs: &Defs, w: &World, viewer: Playe
     let full = pl.pop >= pl.mods.pop_cap;
     style::paint_pop_icon(p, icon, if full { pal::AMBER } else { Color32::from_rgb(200, 190, 170) });
     p.text(Pos2::new(cell.left() + 25.0, cell.top() + 10.0), Align2::LEFT_CENTER, format!("{}/{}", pl.pop, pl.mods.pop_cap), FontId::proportional(16.0), if full { pal::AMBER } else { pal::TEXT });
-    // units in training reserve population
-    let mut training = 0u32;
-    for e in w.owned(viewer) {
-        if let Some(b) = &e.building {
-            for item in &b.queue {
-                if let ProdItem::Train(line) = item {
-                    if let Some(ut) = pl.line_unit(defs, *line) {
-                        training += defs.unit(ut).pop as u32;
-                    }
-                }
-            }
-        }
-    }
+    // units in training reserve population (`pop` already includes them)
+    let training = pl.reserved_pop;
     let sub = if training > 0 { format!("{training} in training") } else { "population".to_string() };
     p.text(Pos2::new(cell.left() + 25.0, cell.bottom() - 7.0), Align2::LEFT_CENTER, sub, FontId::proportional(10.5), pal::TEXT_DIM);
     ui.interact(cell, Id::unique("pop-cell"), Sense::hover()).on_hover_ui(|ui| {

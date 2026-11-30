@@ -6,13 +6,12 @@
 //! reserved for global commands (W A S D Q E H P T B). `B` cycles pages.
 
 use super::describe;
-use super::selection::item_time;
 use super::style::{self, pal, CmdGlyph};
 use crate::client::Session;
 use crate::input::{self, Targeting};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use sovereign_sim::prelude::*;
-use sovereign_sim::systems::production;
+use sovereign_sim::systems::{economy, production};
 
 pub const COLS: usize = 4;
 pub const ROWS: usize = 3;
@@ -134,45 +133,68 @@ fn era_name(defs: &Defs, era: u8) -> String {
 // Button builders
 // ---------------------------------------------------------------------------
 
-fn build_button(defs: &Defs, w: &World, viewer: PlayerId, bt: BuildingTypeId) -> Btn {
+/// Why `viewer` cannot place any `bt` right now, independent of the site: the
+/// availability part of `production::can_place` (era, research, city limit,
+/// one-per-match wonders, per-player limits), in the same order, with
+/// player-facing wording. Site rules (terrain, territory, distances) are shown
+/// on the placement ghost instead.
+pub fn building_block(defs: &Defs, w: &World, viewer: PlayerId, bt: BuildingTypeId) -> Option<String> {
     let bd = defs.building(bt);
     let p = w.player(viewer);
-    let cost = w.building_cost(defs, viewer, bt);
-    let mut reason = None;
     if bd.era > p.era {
-        reason = Some(format!("Requires the {}", era_name(defs, bd.era)));
-    } else if let Some(t) = defs.building_requires[bt.idx()].filter(|t| !p.has_tech(*t)) {
-        reason = Some(format!("Requires research: {}", defs.tech(t).name));
-    } else if bd.category == BuildingCategory::Wonder {
-        // One of each per match, owned by whoever completes it first: a rival's
-        // unfinished site does not block you (and must not be revealed through fog).
-        let built = w.entities.iter().find(|e| !e.dead && e.kind == EntityKind::Building(bt) && (e.is_constructed() || e.owner == viewer));
-        if let Some(o) = built {
-            reason = Some(if !o.is_constructed() {
-                "You are already building this wonder".to_string()
-            } else if o.owner == viewer {
-                "You own this wonder — one per match".to_string()
-            } else {
-                let who = w.players.get(o.owner as usize).map_or("a rival".into(), |p| p.name.clone());
-                format!("Already completed by {who} — one per match")
+        return Some(format!("Requires the {}", era_name(defs, bd.era)));
+    }
+    if let Some(t) = defs.building_requires[bt.idx()].filter(|t| !p.has_tech(*t)) {
+        return Some(format!("Requires research: {}", defs.tech(t).name));
+    }
+    if bd.is_city && p.city_count >= p.mods.city_limit {
+        return Some(format!("City limit reached ({}/{}) — research Civic to found more", p.city_count, p.mods.city_limit));
+    }
+    if bd.category == BuildingCategory::Wonder {
+        // one of each per match, built or under construction (the rule is public,
+        // so a rival's site is named only once it is completed)
+        if let Some(o) = w.entities.iter().find(|e| !e.dead && e.kind == EntityKind::Building(bt)) {
+            return Some(match (o.owner == viewer, o.is_constructed()) {
+                (true, true) => "You own this wonder — one per match".to_string(),
+                (true, false) => "You are already building this wonder".to_string(),
+                (false, false) => "Another nation is already building this wonder".to_string(),
+                (false, true) => {
+                    let who = w.players.get(o.owner as usize).map_or("a rival".into(), |p| p.name.clone());
+                    format!("Already completed by {who} — one per match")
+                }
             });
         }
     }
-    if reason.is_none() {
-        if let Some(maxn) = bd.placement.max_per_player {
-            let n = w.owned(viewer).filter(|e| e.kind == EntityKind::Building(bt)).count();
-            if n >= maxn as usize {
-                reason = Some(format!("Limit of {maxn} per player reached"));
-            }
+    if let Some(maxn) = bd.placement.max_per_player {
+        let n = w.owned(viewer).filter(|e| e.kind == EntityKind::Building(bt)).count();
+        if n >= maxn as usize {
+            return Some(format!("Limit of {maxn} per player reached"));
         }
     }
-    if reason.is_none() && bd.is_city && p.city_count >= p.mods.city_limit {
-        reason = Some(format!("City limit reached ({}/{}) — research Civic to found more", p.city_count, p.mods.city_limit));
-    }
+    None
+}
+
+/// Footprint origin of `bt` centred on `pos` (used to price a building near the builders).
+fn origin_near(defs: &Defs, bt: BuildingTypeId, pos: glam::Vec2) -> IVec2 {
+    Map::footprint_origin(pos, defs.building(bt).footprint)
+}
+
+fn build_button(defs: &Defs, w: &World, viewer: PlayerId, bt: BuildingTypeId, near: Option<glam::Vec2>) -> Btn {
+    let bd = defs.building(bt);
+    let p = w.player(viewer);
+    // what `place_foundation` would charge near the builders (first farms may be free)
+    let cost = match near {
+        Some(pos) => production::placement_cost(defs, w, viewer, bt, origin_near(defs, bt, pos)),
+        None => w.building_cost(defs, viewer, bt),
+    };
+    let reason = building_block(defs, w, viewer, bt);
     let mut b = Btn::new(Glyph::Building(bt), bd.name.clone(), Act::Place(bt));
     b.cost = Some(cost);
     b.time = Some(w.build_time(defs, viewer, bt));
     b.affordable = p.res.covers(&cost);
+    if cost.is_zero() && !w.building_cost(defs, viewer, bt).is_zero() {
+        b = b.line("Free here: the first one of this city costs nothing", pal::GOLD);
+    }
     if !bd.desc.is_empty() {
         b = b.line(bd.desc.clone(), pal::TEXT);
     }
@@ -253,7 +275,7 @@ fn unit_lines(defs: &Defs, w: &World, owner: PlayerId, ut: UnitTypeId) -> Vec<(S
     v
 }
 
-fn train_button(defs: &Defs, w: &World, viewer: PlayerId, bld: &Entity, line: UnitLineId, allowed: &[UnitLineId]) -> Btn {
+fn train_button(defs: &Defs, w: &World, viewer: PlayerId, bld: &Entity, line: UnitLineId, trainable: &[UnitLineId]) -> Btn {
     let p = w.player(viewer);
     let ld = defs.line(line);
     let ut = p.line_unit(defs, line);
@@ -266,7 +288,8 @@ fn train_button(defs: &Defs, w: &World, viewer: PlayerId, bld: &Entity, line: Un
         return b;
     };
     let ud = defs.unit(ut);
-    let cost = w.unit_cost(defs, viewer, ut);
+    // the price `queue_train` charges (nation specials such as cheaper ships included)
+    let cost = production::train_cost(defs, w, viewer, ut);
     let mut b = Btn::new(Glyph::Unit(ud.class), ud.name.clone(), Act::Train(line));
     b.cost = Some(cost);
     b.time = Some(w.train_time(defs, viewer, ut));
@@ -274,7 +297,7 @@ fn train_button(defs: &Defs, w: &World, viewer: PlayerId, bld: &Entity, line: Un
     if queued > 0 {
         b.badge = Some(queued.to_string());
         if bs.queue.front() == Some(&ProdItem::Train(line)) {
-            b.progress = Some((bs.prod_progress / item_time(defs, w, viewer, &ProdItem::Train(line))).clamp(0.0, 1.0));
+            b.progress = Some(production::queue_progress(defs, w, bld.id));
         }
     }
     if !ud.desc.is_empty() {
@@ -286,16 +309,19 @@ fn train_button(defs: &Defs, w: &World, viewer: PlayerId, bld: &Entity, line: Un
         b.lines.push(l);
     }
     b = b.line(format!("Population {}", ud.pop), pal::TEXT_DIM);
+    if bs.disabled > 0.0 {
+        // queueing still works; production resumes when the sabotage wears off
+        b = b.line(format!("Sabotaged: production halted for {}", style::fmt_secs(bs.disabled)), pal::AMBER);
+    }
     b.hint = Some("Click: train 1 · Shift-click: train 5 · Right-click: cancel one");
+    // the same checks, in the same order, as `production::queue_train`
     let reason = if !bs.constructed {
         Some("Building under construction".to_string())
-    } else if bs.disabled > 0.0 {
-        Some("Production sabotaged".to_string())
-    } else if !allowed.is_empty() && !allowed.contains(&line) {
+    } else if !trainable.contains(&line) {
         Some("Not available here".to_string())
-    } else if bs.queue.len() >= defs.rules.queue_limit as usize {
+    } else if bs.queue.len() >= (defs.rules.queue_limit as usize).max(1) {
         Some("Production queue full".to_string())
-    } else if p.pop + ud.pop as u32 > p.mods.pop_cap {
+    } else if ud.pop > 0 && p.pop + ud.pop as u32 > p.mods.pop_cap {
         Some(format!("Population cap reached ({}/{}) — research Martial", p.pop, p.mods.pop_cap))
     } else {
         None
@@ -311,7 +337,7 @@ pub fn upgrade_unit(defs: &Defs, p: &PlayerState, u: UnitTypeId) -> UnitTypeId {
     p.line_tiers.get(line.idx()).and_then(|t| t.get(i)).copied().unwrap_or(u)
 }
 
-fn tech_button(defs: &Defs, w: &World, viewer: PlayerId, t: TechId, available: &[TechId]) -> Btn {
+fn tech_button(defs: &Defs, w: &World, viewer: PlayerId, bld: &Entity, t: TechId) -> Btn {
     let p = w.player(viewer);
     let td = defs.tech(t);
     let cost = w.tech_cost(defs, viewer, t);
@@ -350,27 +376,29 @@ fn tech_button(defs: &Defs, w: &World, viewer: PlayerId, t: TechId, available: &
         }
         b = b.line("Existing units of the line are upgraded too.", pal::TEXT_DIM);
     }
-    let reason = if p.researching.get(t.idx()).copied().unwrap_or(false) {
-        b.active = true;
-        Some("Being researched".to_string())
-    } else if td.era > p.era {
-        Some(format!("Requires the {}", era_name(defs, td.era)))
-    } else if let Some(r) = defs.tech_requires[t.idx()].iter().find(|r| !p.has_tech(**r)) {
-        Some(format!("Requires {}", defs.tech(*r).name))
-    } else if !available.is_empty() && !available.contains(&t) {
-        Some("Not available yet".to_string())
-    } else {
-        None
+    let researching = p.researching.get(t.idx()).copied().unwrap_or(false);
+    b.active = researching;
+    if researching && bld.b().queue.front() == Some(&ProdItem::Research(t)) {
+        b.progress = Some(production::queue_progress(defs, w, bld.id));
+    }
+    // `production::queue_research`: availability, then queue space (instant upgrades skip the queue)
+    let instant = td.upgrade_to.is_some() && p.mods.has_special("instant_upgrade");
+    let reason = match production::tech_status(defs, w, viewer, t) {
+        Err(_) if researching => Some("Being researched".to_string()),
+        Err(e) => Some(e),
+        Ok(()) if !instant && bld.b().queue.len() >= (defs.rules.queue_limit as usize).max(1) => Some("Production queue full".to_string()),
+        Ok(()) => None,
     };
     b.reason(reason)
 }
 
-fn era_button(defs: &Defs, w: &World, viewer: PlayerId) -> Option<Btn> {
+fn era_button(defs: &Defs, w: &World, viewer: PlayerId, bld: &Entity) -> Option<Btn> {
     let p = w.player(viewer);
     let next = p.era as usize + 1;
     let ed = defs.eras.get(next)?;
     let mut b = Btn::new(Glyph::Cmd(CmdGlyph::Era), format!("Advance to the {}", ed.name), Act::Era);
     b.label = ed.name.split_whitespace().next().unwrap_or("Advance").to_string();
+    // the checks of `production::queue_era`, in order
     let reason = match w.era_cost(defs, viewer) {
         None => Some("Final era for this match".to_string()),
         Some(cost) => {
@@ -381,9 +409,14 @@ fn era_button(defs: &Defs, w: &World, viewer: PlayerId) -> Option<Btn> {
             let have = p.non_upgrade_techs(defs);
             if p.era_researching {
                 b.active = true;
+                if bld.b().queue.front() == Some(&ProdItem::AdvanceEra) {
+                    b.progress = Some(production::queue_progress(defs, w, bld.id));
+                }
                 Some("Already advancing".to_string())
             } else if have < ed.min_techs as u32 {
                 Some(format!("Research {} more techs first ({have}/{})", ed.min_techs as u32 - have, ed.min_techs))
+            } else if bld.b().queue.len() >= (defs.rules.queue_limit as usize).max(1) {
+                Some("Production queue full".to_string())
             } else {
                 None
             }
@@ -455,7 +488,14 @@ fn unit_orders(defs: &Defs, w: &World, units: &[EntityId], military: bool) -> Ve
             }
             seen.push(name.clone());
             let targeted = matches!(a, Ability::Sabotage { .. });
-            let remain = e.u().ability_cooldown;
+            // usable while any selected unit with this ability is ready (`use_ability` skips the others)
+            let remain = units
+                .iter()
+                .filter_map(|u| w.entities.get(*u))
+                .filter(|o| o.unit_type().is_some_and(|t| defs.unit(t).abilities.iter().any(|x| describe::ability(x).0 == name)))
+                .map(|o| o.u().ability_cooldown)
+                .fold(f32::MAX, f32::min);
+            let remain = if remain == f32::MAX { 0.0 } else { remain };
             let mut b = Btn::new(Glyph::Cmd(CmdGlyph::Ability), name.clone(), Act::Ability(i, targeted, name.clone())).line(desc, pal::TEXT).line(format!("Cooldown {}", style::fmt_secs(cd)), pal::TEXT_DIM);
             if remain > 0.0 {
                 b.progress = Some(1.0 - (remain / cd).clamp(0.0, 1.0));
@@ -471,7 +511,7 @@ fn unit_orders(defs: &Defs, w: &World, units: &[EntityId], military: bool) -> Ve
     v
 }
 
-fn build_pages(defs: &Defs, w: &World, viewer: PlayerId) -> Vec<Page> {
+fn build_pages(defs: &Defs, w: &World, viewer: PlayerId, near: Option<glam::Vec2>) -> Vec<Page> {
     let groups: [(&'static str, &[BuildingCategory]); 4] = [
         ("Economy", &[BuildingCategory::City, BuildingCategory::Economy]),
         ("Military", &[BuildingCategory::Military, BuildingCategory::Defense]),
@@ -485,7 +525,7 @@ fn build_pages(defs: &Defs, w: &World, viewer: PlayerId) -> Vec<Page> {
             .iter()
             .enumerate()
             .filter(|(_, b)| cats.contains(&b.category))
-            .map(|(i, b)| (b.era, build_button(defs, w, viewer, BuildingTypeId(i as u16))))
+            .map(|(i, b)| (b.era, build_button(defs, w, viewer, BuildingTypeId(i as u16), near)))
             .collect();
         btns.sort_by_key(|(e, _)| *e);
         chunk(title, btns.into_iter().map(|(_, b)| b).collect(), &mut out);
@@ -493,24 +533,30 @@ fn build_pages(defs: &Defs, w: &World, viewer: PlayerId) -> Vec<Page> {
     out
 }
 
+/// The selected building that production commands go to: the constructed one
+/// with the shortest queue (the first on ties).
+fn primary_building<'a>(w: &'a World, blds: &[EntityId]) -> Option<&'a Entity> {
+    let all: Vec<&Entity> = blds.iter().filter_map(|id| w.entities.get(*id)).collect();
+    all.iter().filter(|e| e.is_constructed()).min_by_key(|e| e.b().queue.len()).or(all.first()).copied()
+}
+
 fn building_pages(defs: &Defs, w: &World, viewer: PlayerId, blds: &[EntityId]) -> Vec<Page> {
-    let Some(first) = blds.first().and_then(|id| w.entities.get(*id)) else { return Vec::new() };
+    let Some(first) = primary_building(w, blds) else { return Vec::new() };
     let bt = first.building_type().unwrap();
     let bd = defs.building(bt);
     let mut train = Vec::new();
     let mut research = Vec::new();
     let mut util = Vec::new();
     if first.is_constructed() {
-        let allowed = production::trainable_lines(defs, w, viewer, first.id);
+        let trainable = production::trainable_lines(defs, w, viewer, first.id);
         for &line in &defs.building_trains[bt.idx()] {
-            train.push(train_button(defs, w, viewer, first, line, &allowed));
+            train.push(train_button(defs, w, viewer, first, line, &trainable));
         }
         if bd.advances_era {
-            if let Some(b) = era_button(defs, w, viewer) {
+            if let Some(b) = era_button(defs, w, viewer, first) {
                 research.push(b);
             }
         }
-        let available = production::available_techs(defs, w, viewer, first.id);
         let p = w.player(viewer);
         for &t in &defs.building_techs[bt.idx()] {
             if p.has_tech(t) {
@@ -520,7 +566,13 @@ fn building_pages(defs: &Defs, w: &World, viewer: PlayerId, blds: &[EntityId]) -
             if defs.tech_requires[t.idx()].iter().any(|r| !p.has_tech(*r) && !p.researching.get(r.idx()).copied().unwrap_or(false)) {
                 continue;
             }
-            research.push(tech_button(defs, w, viewer, t, &available));
+            // line upgrades already reached (later start eras grant them)
+            if let Some(u) = defs.tech(t).upgrade_to {
+                if p.line_unit(defs, defs.unit_line[u.idx()]).is_some_and(|cur| defs.unit(cur).era >= defs.unit(u).era) {
+                    continue;
+                }
+            }
+            research.push(tech_button(defs, w, viewer, first, t));
         }
         if bd.government_seat {
             let gov = p.government.map(|g| defs.government(g).name.clone());
@@ -528,13 +580,20 @@ fn building_pages(defs: &Defs, w: &World, viewer: PlayerId, blds: &[EntityId]) -
                 .line("Choose a government. Each grants bonuses and a heroic leader.", pal::TEXT)
                 .line(format!("Current: {}", gov.unwrap_or_else(|| "none".into())), pal::TEXT_DIM)
                 .line(format!("Unlocked tier: {} (Civic research unlocks more)", p.mods.gov_tier), pal::TEXT_DIM);
-            if p.mods.gov_tier == 0 {
-                b = b.reason(Some("Research Civic I to unlock governments".into()));
+            // `production::choose_government` needs a completed seat and an unlocked tier
+            if production::government_seat(defs, w, viewer).is_none() {
+                b = b.reason(Some("Requires a completed government seat".into()));
+            } else if !defs.governments.iter().enumerate().any(|(i, g)| g.tier <= p.mods.gov_tier && p.government != Some(GovernmentId(i as u16))) {
+                b = b.reason(Some(if p.mods.gov_tier == 0 { "Research Civic I to unlock governments".into() } else { "Research more Civic levels to unlock other governments".into() }));
             }
             research.insert(0, b);
         }
-        if bd.id.contains("market") {
-            util.push(Btn::new(Glyph::Cmd(CmdGlyph::Market), "Trade", Act::Market).line("Buy and sell resources for Gold in lots of 100.", pal::TEXT));
+        if defs.building_id("market") == Some(bt) {
+            let mut b = Btn::new(Glyph::Cmd(CmdGlyph::Market), "Trade", Act::Market).line("Buy and sell resources for Gold in lots of 100.", pal::TEXT);
+            if !economy::has_market(defs, w, viewer) {
+                b = b.reason(Some("Requires a completed Market".into()));
+            }
+            util.push(b);
         }
         if !defs.building_trains[bt.idx()].is_empty() {
             util.push(Btn::new(Glyph::Cmd(CmdGlyph::Rally), "Rally point", Act::Rally).line("Set where new units gather (or right-click the ground).", pal::TEXT_DIM));
@@ -588,7 +647,8 @@ pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs, blocked: bool) {
     let mut pages: Vec<Page> = Vec::new();
     if !units.is_empty() {
         if workers {
-            pages.extend(build_pages(defs, w, viewer));
+            let builders: Vec<EntityId> = units.iter().copied().filter(|u| w.entities.get(*u).is_some_and(|e| input::is_worker(defs, e))).collect();
+            pages.extend(build_pages(defs, w, viewer, input::centroid(w, &builders)));
         }
         pages.push(Page { title: "Orders", btns: unit_orders(defs, w, &units, mil) });
     } else if !blds.is_empty() {
@@ -635,6 +695,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs, blocked: bool) {
             let tab_w = ((COLS as f32 * (BTN.x + PAD) - PAD + 2.0) / pages.len() as f32 - 2.0).min(80.0);
             for (i, p) in pages.iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(tab_w, 20.0), Sense::click());
+                style::tag(ui.ctx(), &format!("card-tab:{}", p.title), r);
                 let sel = i == page_idx;
                 let painter = ui.painter();
                 painter.rect(
@@ -666,6 +727,7 @@ pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs, blocked: bool) {
         let (cx, cy) = (i % COLS, i / COLS);
         let r = Rect::from_min_size(origin + Vec2::new(cx as f32 * (BTN.x + PAD), cy as f32 * (BTN.y + PAD)), BTN);
         let resp = ui.interact(r, egui::Id::unique(("card-btn", page_idx, i)), Sense::click());
+        style::tag(ui.ctx(), &act_tag(defs, &b.act), r);
         paint_button(ui, r, b, defs, resp.hovered());
         let resp = resp.on_hover_ui(|ui| tooltip(ui, b, &res));
         let (left, right) = (input::primary_clicked(ui, &resp), input::secondary_clicked(ui, &resp));
@@ -700,6 +762,27 @@ pub fn show(ui: &mut Ui, s: &mut Session, defs: &Defs, blocked: bool) {
     }
     if let Some((act, shift, right)) = fired {
         run(defs, s, act, shift, right, &units, &blds);
+    }
+}
+
+/// Stable name of a command-card action (widget tags for scripted flows).
+fn act_tag(defs: &Defs, a: &Act) -> String {
+    match a {
+        Act::Place(bt) => format!("card:place:{}", defs.building(*bt).id),
+        Act::Train(l) => format!("card:train:{}", defs.line(*l).id),
+        Act::Research(t) => format!("card:research:{}", defs.tech(*t).id),
+        Act::Era => "card:era".into(),
+        Act::Gov => "card:gov".into(),
+        Act::Market => "card:market".into(),
+        Act::Stance(s) => format!("card:stance:{s:?}"),
+        Act::AttackMove => "card:attack-move".into(),
+        Act::Patrol => "card:patrol".into(),
+        Act::Stop => "card:stop".into(),
+        Act::Garrison => "card:garrison".into(),
+        Act::Ungarrison => "card:ungarrison".into(),
+        Act::Delete => "card:delete".into(),
+        Act::Ability(i, _, name) => format!("card:ability:{i}:{name}"),
+        Act::Rally => "card:rally".into(),
     }
 }
 
@@ -841,12 +924,12 @@ fn run(defs: &Defs, s: &mut Session, act: Act, shift: bool, right: bool, units: 
             }
         }
         Act::Research(t) => {
-            if let Some(b) = blds.first() {
-                s.game.command(viewer, Command::Research { building: *b, tech: t });
+            if let Some(b) = primary_building(w, blds).map(|e| e.id) {
+                s.game.command(viewer, Command::Research { building: b, tech: t });
             }
         }
         Act::Era => {
-            if let Some(b) = blds.iter().copied().find(|id| w.entities.get(*id).and_then(|e| e.building_type()).is_some_and(|bt| defs.building(bt).advances_era)) {
+            if let Some(b) = primary_building(w, blds).filter(|e| e.building_type().is_some_and(|bt| defs.building(bt).advances_era)).map(|e| e.id) {
                 s.game.command(viewer, Command::AdvanceEra { building: b });
             }
         }
@@ -880,8 +963,26 @@ fn run(defs: &Defs, s: &mut Session, act: Act, shift: bool, right: bool, units: 
                 s.selection = users;
                 s.input.targeting = Targeting::Ability(i);
             } else {
-                let at = input::centroid(w, &users);
-                s.game.command(viewer, Command::UseAbility { units: users, ability: i, target: at });
+                // every selected unit with this ability, one command per ability index
+                // (different unit types may list it at different positions)
+                let mut by_index: Vec<(usize, Vec<EntityId>)> = Vec::new();
+                for u in units {
+                    let Some(k) = w.entities.get(*u).and_then(|e| e.unit_type()).and_then(|t| defs.unit(t).abilities.iter().position(|a| describe::ability(a).0 == name)) else { continue };
+                    match by_index.iter_mut().find(|(j, _)| *j == k) {
+                        Some((_, v)) => v.push(*u),
+                        None => by_index.push((k, vec![*u])),
+                    }
+                }
+                let cmds: Vec<Command> = by_index
+                    .into_iter()
+                    .map(|(k, us)| {
+                        let at = input::centroid(w, &us);
+                        Command::UseAbility { units: us, ability: k, target: at }
+                    })
+                    .collect();
+                for c in cmds {
+                    s.game.command(viewer, c);
+                }
             }
         }
     }
@@ -891,19 +992,103 @@ fn run(defs: &Defs, s: &mut Session, act: Act, shift: bool, right: bool, units: 
 mod tests {
     use super::*;
 
+    /// `production::can_place` checks availability before the site, so an
+    /// out-of-bounds origin fails with "Out of bounds" exactly when the building
+    /// type itself is available.
+    fn sim_available(defs: &Defs, w: &World, p: PlayerId, bt: BuildingTypeId) -> bool {
+        production::can_place(defs, w, p, bt, IVec2::new(-100, -100)) == Err("Out of bounds".to_string())
+    }
+
+    fn assert_card_matches_sim(defs: &Defs, w: &World, p: PlayerId, what: &str) {
+        for bi in 0..defs.buildings.len() {
+            let bt = BuildingTypeId(bi as u16);
+            let card = build_button(defs, w, p, bt, None);
+            assert_eq!(card.reason.is_none(), sim_available(defs, w, p, bt), "{what}: {} card={:?} sim={:?}", defs.building(bt).name, card.reason, production::can_place(defs, w, p, bt, IVec2::new(-100, -100)));
+        }
+    }
+
     #[test]
-    fn rival_wonder_site_does_not_block_but_a_completed_wonder_does() {
+    fn build_buttons_agree_with_the_simulation() {
         let defs = sovereign_sim::data::load_embedded();
         let mut w = World::new_flat(&defs, 96, 96, 2);
+        let city = defs.city_building().unwrap();
+        w.spawn_building(&defs, 0, city, IVec2::new(20, 20), true);
+        w.refresh_mods(&defs);
+        assert_card_matches_sim(&defs, &w, 0, "founding");
+        for era in [1u8, 3, 7] {
+            w.player_mut(0).era = era;
+            for t in 0..defs.techs.len() {
+                w.player_mut(0).techs[t] = defs.techs[t].era <= era;
+            }
+            w.player_mut(0).mods_dirty = true;
+            w.refresh_mods(&defs);
+            assert_card_matches_sim(&defs, &w, 0, &format!("era {era}"));
+        }
+        // a wonder: a rival's unfinished site blocks it too (one per match), then completion
         let Some(bi) = defs.buildings.iter().position(|b| b.category == BuildingCategory::Wonder) else { return };
         let bt = BuildingTypeId(bi as u16);
-        w.player_mut(0).era = defs.building(bt).era;
-        if let Some(t) = defs.building_requires[bi] {
-            w.player_mut(0).techs[t.idx()] = true;
-        }
-        let site = w.spawn_building(&defs, 1, bt, IVec2::new(40, 40), false);
-        assert_eq!(build_button(&defs, &w, 0, bt).reason, None, "an unfinished rival site must not block");
+        let site = w.spawn_building(&defs, 1, bt, IVec2::new(60, 60), false);
+        assert_eq!(build_button(&defs, &w, 0, bt, None).reason.as_deref(), Some("Another nation is already building this wonder"));
+        assert_card_matches_sim(&defs, &w, 0, "rival wonder site");
         w.entities.get_mut(site).unwrap().b_mut().constructed = true;
-        assert!(build_button(&defs, &w, 0, bt).reason.is_some(), "a completed wonder is unique");
+        assert!(build_button(&defs, &w, 0, bt, None).reason.unwrap().starts_with("Already completed by"));
+        // per-player limits (Capitol) and the city limit
+        if let Some(cap) = defs.buildings.iter().position(|b| b.government_seat) {
+            w.spawn_building(&defs, 0, BuildingTypeId(cap as u16), IVec2::new(30, 20), false);
+            assert_card_matches_sim(&defs, &w, 0, "capitol placed");
+        }
+        w.spawn_building(&defs, 0, city, IVec2::new(20, 60), true);
+        w.spawn_building(&defs, 0, city, IVec2::new(60, 20), true);
+        w.player_mut(0).mods_dirty = true;
+        w.refresh_mods(&defs);
+        assert_card_matches_sim(&defs, &w, 0, "three cities");
+    }
+
+    #[test]
+    fn ability_button_is_ready_while_any_user_is() {
+        let defs = sovereign_sim::data::load_embedded();
+        let mut w = World::new_flat(&defs, 64, 64, 2);
+        // a unit type with an active (cooldown) ability, e.g. a government leader
+        let Some(ut) = (0..defs.units.len()).map(|i| UnitTypeId(i as u16)).find(|u| defs.unit(*u).abilities.iter().any(|a| describe::ability(a).2.is_some())) else { return };
+        let a = w.spawn_unit(&defs, 0, ut, glam::Vec2::new(20.0, 20.0));
+        let b = w.spawn_unit(&defs, 0, ut, glam::Vec2::new(22.0, 20.0));
+        let ability_btn = |w: &World| unit_orders(&defs, w, &[a, b], true).into_iter().find(|x| matches!(x.act, Act::Ability(..))).expect("ability button");
+        w.entities.get_mut(a).unwrap().u_mut().ability_cooldown = 12.0;
+        assert!(ability_btn(&w).enabled, "one unit is still ready");
+        w.entities.get_mut(b).unwrap().u_mut().ability_cooldown = 5.0;
+        let btn = ability_btn(&w);
+        assert!(!btn.enabled && btn.reason.as_deref().is_some_and(|r| r.starts_with("Recharging")), "all recharging: {:?}", btn.reason);
+    }
+
+    #[test]
+    fn production_buttons_follow_queue_rules() {
+        let defs = sovereign_sim::data::load_embedded();
+        let mut w = World::new_flat(&defs, 64, 64, 2);
+        let city = defs.city_building().unwrap();
+        let c = w.spawn_building(&defs, 0, city, IVec2::new(20, 20), true);
+        w.refresh_mods(&defs);
+        let worker = defs.line_id("worker").unwrap();
+        let trainable = production::trainable_lines(&defs, &w, 0, c);
+        assert!(trainable.contains(&worker));
+        let e = w.entities.get(c).unwrap().clone();
+        assert_eq!(train_button(&defs, &w, 0, &e, worker, &trainable).reason, None);
+        // a full queue disables training, as `queue_train` would reject it
+        w.player_mut(0).res = Res::splat(10_000.0);
+        for _ in 0..defs.rules.queue_limit {
+            production::queue_train(&defs, &mut w, 0, c, worker, 1).unwrap();
+        }
+        let e = w.entities.get(c).unwrap().clone();
+        assert_eq!(train_button(&defs, &w, 0, &e, worker, &trainable).reason.as_deref(), Some("Production queue full"));
+        assert!(production::queue_train(&defs, &mut w, 0, c, worker, 1).is_err());
+        // era button: min techs first
+        let era = era_button(&defs, &w, 0, &e).unwrap();
+        assert!(era.reason.is_some());
+        // research buttons take their reasons from `tech_status`
+        for &t in &defs.building_techs[e.building_type().unwrap().idx()] {
+            let b = tech_button(&defs, &w, 0, &e, t);
+            if let Err(why) = production::tech_status(&defs, &w, 0, t) {
+                assert_eq!(b.reason.as_deref(), Some(why.as_str()));
+            }
+        }
     }
 }

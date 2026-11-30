@@ -92,6 +92,8 @@ Cross-module calls (contract):
 ```
 cargo test -p sovereign-sim                       # rules + data validation
 cargo run -p sovereign-app -- --screenshot shot.png --ticks 600 --spectate --reveal
+cargo run --release -p sovereign-app -- --flow /tmp/flows   # scripted end-to-end UI flows + screenshots
+cargo test -p sovereign-app                       # client: picking, pan speeds, card vs. sim rules
 cargo check -p sovereign-app --target aarch64-apple-darwin   # macOS type-check
 ```
 

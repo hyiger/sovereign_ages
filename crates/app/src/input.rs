@@ -7,15 +7,15 @@
 //! Coordinates: egui works in points; the camera works in physical pixels
 //! (`Client::screen`). `ppp` converts between them.
 
-use crate::camera::Camera;
+use crate::camera::{self, Camera};
 use crate::client::Session;
 use crate::render::PlacementGhost;
 use crate::ui::settings::Settings;
 use crate::ui::style::pal;
 use egui::{Color32, Key, Modifiers, MouseWheelSource, PointerButton, Pos2, Stroke};
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Vec2, Vec3};
 use sovereign_sim::prelude::*;
-use sovereign_sim::systems::{fog, production};
+use sovereign_sim::systems::production;
 
 /// A pending targeted command chosen from the command card or a hotkey.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +57,8 @@ pub struct InputState {
     pub ground: Option<Vec2>,
     pub placement: Option<PlacementGhost>,
     pub placement_error: Option<String>,
+    /// What placing the ghost's building at its site costs.
+    pub placement_cost: Option<Res>,
     pub markers: Vec<Marker>,
     /// Set by the HUD when a hotkey/click opened the pause menu etc.
     pub open_menu: bool,
@@ -82,6 +84,7 @@ impl Default for InputState {
             ground: None,
             placement: None,
             placement_error: None,
+            placement_cost: None,
             markers: Vec::new(),
             open_menu: false,
             toggle_tech: false,
@@ -91,122 +94,38 @@ impl Default for InputState {
 }
 
 // ---------------------------------------------------------------------------
-// Projection helpers
+// Picking (the renderer's camera helpers, so hit-testing matches what is drawn)
 // ---------------------------------------------------------------------------
 
-/// Render-space anchor point used to pick/box-select an entity.
-fn anchor(world: &World, defs: &Defs, e: &Entity) -> Vec3 {
-    let h = world.map.height_at(e.pos).max(0.0);
-    let lift = match e.kind {
-        EntityKind::Unit(u) => match defs.unit(u).domain {
-            Domain::Air => 4.0,
-            _ => defs.unit(u).radius * 1.3 + 0.15,
-        },
-        EntityKind::Building(_) => 0.8,
-    };
-    Vec3::new(e.pos.x, h + lift, e.pos.y)
+/// Keyboard and edge-scroll pan speed in points per second of a 720-point-tall
+/// view (`Camera::pan` units; scaled by the settings multipliers). About two
+/// screen widths per second at any zoom.
+pub const KEY_PAN_SPEED: f32 = 2400.0;
+/// Q/E rotation speed (radians per second).
+pub const KEY_ROTATE_SPEED: f32 = 1.8;
+/// Pointer distance (points) from the window edge that starts edge scrolling.
+const EDGE_MARGIN: f32 = 4.0;
+
+/// Ground point under a screen pixel: the drawn terrain surface (hills included).
+pub fn ground_at(cam: &Camera, world: &World, px: Vec2, screen: Vec2) -> Option<Vec2> {
+    cam.screen_to_terrain(world, px, screen).filter(|g| g.is_finite())
 }
 
-/// The camera's view-projection captured once per query, so projecting many
-/// entities does not rebuild the matrices for each one.
-pub struct Proj {
-    vp: Mat4,
-    screen: Vec2,
-}
-
-impl Proj {
-    pub fn new(cam: &Camera, screen: Vec2) -> Proj {
-        Proj { vp: cam.view_proj(), screen }
-    }
-
-    /// Same mapping as `Camera::world_to_screen` (pixels; None behind the camera).
-    #[inline]
-    pub fn to_screen(&self, p: Vec3) -> Option<Vec2> {
-        let c = self.vp * p.extend(1.0);
-        if c.w <= 0.0 {
-            return None;
-        }
-        let n = c.truncate() / c.w;
-        Some(Vec2::new((n.x + 1.0) * 0.5 * self.screen.x, (1.0 - n.y) * 0.5 * self.screen.y))
-    }
-}
-
-/// Ground point under a screen pixel, refined against terrain height.
-pub fn ground_at(cam: &Camera, map: &Map, px: Vec2, screen: Vec2) -> Option<Vec2> {
-    let mut g = cam.screen_to_ground(px, screen, 0.0)?;
-    for _ in 0..3 {
-        let h = map.height_at(g).max(-0.15);
-        g = cam.screen_to_ground(px, screen, h)?;
-    }
-    Some(g)
-}
-
+/// Can `viewer` see (and so select or target) this entity? Own and allied
+/// entities always; others while visible (everything on revealed maps and for
+/// spectators). Same rule as the renderer's picking.
 pub fn visible_to(defs: &Defs, world: &World, viewer: PlayerId, e: &Entity) -> bool {
-    e.on_map() && (e.owner == viewer || fog::is_entity_visible(defs, world, viewer, e))
+    e.on_map() && camera::is_visible_to(world, defs, viewer, e)
 }
 
-/// Entity under a screen pixel: units take precedence over buildings.
+/// Entity under a screen pixel (units over buildings, then nearest the camera).
 pub fn pick(defs: &Defs, world: &World, cam: &Camera, viewer: PlayerId, px: Vec2, screen: Vec2) -> Option<EntityId> {
-    let (_, right) = cam.ground_axes();
-    let right3 = Vec3::new(right.x, 0.0, right.y);
-    let eye = cam.eye();
-    let proj = Proj::new(cam, screen);
-    let reject = screen.y.max(1.0) * 0.25;
-    let mut best_unit: Option<(f32, EntityId)> = None;
-    for e in world.entities.iter() {
-        let Some(ut) = e.unit_type() else { continue };
-        if e.dead || !visible_to(defs, world, viewer, e) {
-            continue;
-        }
-        let a = anchor(world, defs, e);
-        let Some(sp) = proj.to_screen(a) else { continue };
-        // cheap reject before the second projection: no unit is drawn this large
-        if sp.distance_squared(px) > reject * reject {
-            continue;
-        }
-        let r = defs.unit(ut).radius.max(0.3);
-        let Some(sr) = proj.to_screen(a + right3 * (r + 0.2)) else { continue };
-        let rad = sp.distance(sr).max(9.0);
-        let d = sp.distance(px);
-        if d <= rad {
-            // prefer the nearest to the camera, then the closest to the cursor
-            let score = a.distance(eye) + d / rad * 2.0;
-            if best_unit.is_none_or(|(s, _)| score < s) {
-                best_unit = Some((score, e.id));
-            }
-        }
-    }
-    if let Some((_, id)) = best_unit {
-        return Some(id);
-    }
-    // buildings: ray against a few horizontal slices of the footprint volume
-    for h_off in [0.0f32, 0.8, 1.6, 2.4] {
-        let Some(g0) = cam.screen_to_ground(px, screen, 0.0) else { continue };
-        let base = world.map.height_at(g0).max(0.0);
-        let Some(g) = cam.screen_to_ground(px, screen, base + h_off) else { continue };
-        let t = Map::tile_of(g);
-        if let Some(id) = world.building_at(t) {
-            if let Some(e) = world.entities.get(id) {
-                if !e.dead && visible_or_explored_building(defs, world, viewer, e) {
-                    return Some(id);
-                }
-            }
-        }
-    }
-    None
+    cam.pick_entity_for(world, defs, viewer, px, screen)
 }
 
-fn visible_or_explored_building(defs: &Defs, world: &World, viewer: PlayerId, e: &Entity) -> bool {
-    e.owner == viewer || fog::is_entity_visible(defs, world, viewer, e)
-}
-
-/// Screen-space (pixels) position of an entity anchor.
-pub fn entity_screen(defs: &Defs, world: &World, proj: &Proj, e: &Entity) -> Option<Vec2> {
-    proj.to_screen(anchor(world, defs, e))
-}
-
-fn in_view(p: Vec2, screen: Vec2) -> bool {
-    p.x >= 0.0 && p.y >= 0.0 && p.x <= screen.x && p.y <= screen.y
+/// Screen-space centre (pixels) of an entity as drawn, if in front of the camera.
+pub fn entity_screen(defs: &Defs, world: &World, cam: &Camera, e: &Entity, screen: Vec2) -> Option<Vec2> {
+    cam.entity_screen_rect(world, defs, e, screen).map(|(lo, hi)| (lo + hi) * 0.5)
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +182,7 @@ pub fn centroid(world: &World, ids: &[EntityId]) -> Option<Vec2> {
 pub fn prune_selection(defs: &Defs, s: &mut Session) {
     let w = &s.game.world;
     let viewer = s.viewer;
-    s.selection.retain(|id| w.entities.get(*id).is_some_and(|e| !e.dead && e.on_map() && (e.owner == viewer || fog::is_entity_visible(defs, w, viewer, e))));
+    s.selection.retain(|id| w.entities.get(*id).is_some_and(|e| visible_to(defs, w, viewer, e)));
     for g in s.input.groups.iter_mut() {
         g.retain(|id| w.entities.get(*id).is_some_and(|e| !e.dead));
     }
@@ -610,13 +529,14 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
     s.input.ground = None;
     s.input.placement = None;
     s.input.placement_error = None;
+    s.input.placement_cost = None;
     // minimised / zero-sized window: nothing to pick or project
     if screen.x < 2.0 || screen.y < 2.0 {
         return;
     }
     if let Some(p) = world_pointer {
         let px = to_px(p);
-        s.input.ground = ground_at(&s.camera, &s.game.world.map, px, screen);
+        s.input.ground = ground_at(&s.camera, &s.game.world, px, screen);
         s.input.hovered = pick(defs, &s.game.world, &s.camera, s.viewer, px, screen);
     }
 
@@ -625,8 +545,19 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
         if let Some(g) = s.input.ground {
             let fp = defs.building(bt).footprint;
             let origin = Map::footprint_origin(g, fp);
-            let res = production::can_place(defs, &s.game.world, s.viewer, bt, origin);
+            // the site rules first (`can_place`), then the price `place_foundation` charges here
+            let w = &s.game.world;
+            let cost = production::placement_cost(defs, w, s.viewer, bt, origin);
+            let have = w.player(s.viewer).res;
+            let res = production::can_place(defs, w, s.viewer, bt, origin).and_then(|_| {
+                if have.covers(&cost) {
+                    Ok(())
+                } else {
+                    Err(format!("Not enough resources (need {} more)", crate::ui::describe::res_list(&(cost - have).max0().round())))
+                }
+            });
             s.input.placement_error = res.as_ref().err().cloned();
+            s.input.placement_cost = Some(cost);
             s.input.placement = Some(PlacementGhost { building: bt, origin, valid: res.is_ok() });
         }
     }
@@ -708,6 +639,68 @@ pub fn handle(ctx: &egui::Context, s: &mut Session, f: &FrameCtx) {
     }
 }
 
+/// Camera movement for one frame from held keys and the pointer: returns
+/// (pan direction with x = right and y = forward, rotation direction).
+/// Pure so the speeds can be tested without an egui context.
+pub fn key_pan_input(keys: &[Key], wasd: bool, units_selected: bool, targeting: bool) -> (Vec2, f32) {
+    let down = |k: Key| keys.contains(&k);
+    let mut pan = Vec2::ZERO;
+    if down(Key::ArrowUp) || (wasd && down(Key::W)) {
+        pan.y += 1.0;
+    }
+    // S and A are Stop / Attack-move while units are selected
+    if down(Key::ArrowDown) || (wasd && !units_selected && down(Key::S)) {
+        pan.y -= 1.0;
+    }
+    if down(Key::ArrowLeft) || (wasd && !units_selected && !targeting && down(Key::A)) {
+        pan.x -= 1.0;
+    }
+    if down(Key::ArrowRight) || (wasd && down(Key::D)) {
+        pan.x += 1.0;
+    }
+    let mut rot = 0.0;
+    if down(Key::Q) {
+        rot -= 1.0;
+    }
+    if down(Key::E) {
+        rot += 1.0;
+    }
+    (pan, rot)
+}
+
+/// Edge-scroll direction (x = right, y = forward) for a pointer in `view` (points).
+pub fn edge_pan_input(p: Pos2, view: egui::Rect) -> Vec2 {
+    let mut d = Vec2::ZERO;
+    if p.x <= view.left() + EDGE_MARGIN {
+        d.x -= 1.0;
+    }
+    if p.x >= view.right() - EDGE_MARGIN {
+        d.x += 1.0;
+    }
+    if p.y <= view.top() + EDGE_MARGIN {
+        d.y += 1.0;
+    }
+    if p.y >= view.bottom() - EDGE_MARGIN {
+        d.y -= 1.0;
+    }
+    d
+}
+
+/// Move the camera by a pan direction (x = right, y = forward) for `dt` seconds.
+pub fn apply_key_pan(cam: &mut Camera, dir: Vec2, speed_mult: f32, dt: f32) {
+    if dir != Vec2::ZERO {
+        let k = KEY_PAN_SPEED * speed_mult * dt;
+        cam.pan(-dir.x * k, dir.y * k);
+    }
+}
+
+/// Two-finger trackpad drag of `delta` points in a view `view_h` points tall:
+/// the ground follows the fingers exactly (`Camera::pan` is scaled to a 720-point view).
+pub fn apply_trackpad_pan(cam: &mut Camera, delta: egui::Vec2, view_h: f32) {
+    let k = 720.0 / view_h.max(1.0);
+    cam.pan(delta.x * k, delta.y * k);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn camera_control(
     ctx: &egui::Context,
@@ -721,54 +714,23 @@ fn camera_control(
     middle_down: bool,
 ) {
     let dt = f.dt.min(0.1);
-    let mut pan = Vec2::ZERO;
     let has_units = !own_units(&s.game.world, s.viewer, &s.selection).is_empty();
+    let view = ctx.content_rect();
     if !typing {
-        ctx.input(|i| {
-            let d = |k: Key| i.key_down(k) && !i.modifiers.command && !i.modifiers.ctrl;
-            if d(Key::ArrowUp) || (f.settings.wasd_pan && d(Key::W)) {
-                pan.y += 1.0;
-            }
-            if d(Key::ArrowDown) || (f.settings.wasd_pan && !has_units && d(Key::S)) {
-                pan.y -= 1.0;
-            }
-            if d(Key::ArrowLeft) || (f.settings.wasd_pan && !has_units && s.input.targeting == Targeting::None && d(Key::A)) {
-                pan.x -= 1.0;
-            }
-            if d(Key::ArrowRight) || (f.settings.wasd_pan && d(Key::D)) {
-                pan.x += 1.0;
-            }
-            if d(Key::Q) {
-                s.camera.yaw -= 1.8 * dt;
-            }
-            if d(Key::E) {
-                s.camera.yaw += 1.8 * dt;
-            }
-        });
-    }
-    pan *= f.settings.pan_speed;
-    // edge scrolling
-    if f.settings.edge_scroll && ctx.input(|i| i.focused) {
-        if let Some(p) = pointer {
-            let r = ctx.content_rect();
-            let m = 4.0;
-            let k = f.settings.edge_scroll_speed;
-            if p.x <= r.left() + m {
-                pan.x -= k;
-            }
-            if p.x >= r.right() - m {
-                pan.x += k;
-            }
-            if p.y <= r.top() + m {
-                pan.y += k;
-            }
-            if p.y >= r.bottom() - m {
-                pan.y -= k;
-            }
+        // keys held with Cmd/Ctrl are shortcuts (Cmd+Q quits, Cmd+1 groups...), not camera moves
+        let keys: Vec<Key> = ctx.input(|i| if i.modifiers.command || i.modifiers.ctrl { Vec::new() } else { i.keys_down.iter().copied().collect() });
+        let (dir, rot) = key_pan_input(&keys, f.settings.wasd_pan, has_units, s.input.targeting != Targeting::None);
+        apply_key_pan(&mut s.camera, dir, f.settings.pan_speed, dt);
+        if rot != 0.0 {
+            s.camera.yaw += rot * KEY_ROTATE_SPEED * dt;
         }
     }
-    if pan != Vec2::ZERO {
-        s.camera.pan(-pan.x * 900.0 * dt, pan.y * 900.0 * dt);
+    // edge scrolling (only while the window has focus: a pointer resting on the
+    // screen edge of an inactive window must not drift the map)
+    if f.settings.edge_scroll && ctx.input(|i| i.focused) {
+        if let Some(p) = pointer {
+            apply_key_pan(&mut s.camera, edge_pan_input(p, view), f.settings.edge_scroll_speed, dt);
+        }
     }
     // middle-drag rotates (and tilts)
     if middle_down {
@@ -788,9 +750,10 @@ fn camera_control(
         let trackpad = matches!(source, Some(MouseWheelSource::Trackpad | MouseWheelSource::Momentum));
         if trackpad && f.settings.trackpad_pan {
             if scroll != egui::Vec2::ZERO {
-                s.camera.pan(scroll.x, scroll.y);
+                apply_trackpad_pan(&mut s.camera, scroll, view.height());
             }
         } else if scroll.y.abs() > 0.0 {
+            // one wheel notch (40 points in egui) zooms about 10 %
             s.camera.zoom(scroll.y / 50.0);
         }
         // trackpad two-finger rotation turns the map with the fingers
@@ -798,7 +761,8 @@ fn camera_control(
         if rot.abs() > 1e-5 {
             s.camera.yaw -= rot;
         }
-        if (zoom - 1.0).abs() > 1e-4 {
+        // pinch (or Cmd + wheel): zoom around the view centre, immediately
+        if (zoom - 1.0).abs() > 1e-4 && zoom.is_finite() && zoom > 0.0 {
             s.camera.distance = (s.camera.distance / zoom).clamp(s.camera.min_distance, s.camera.max_distance);
         }
     }
@@ -806,16 +770,21 @@ fn camera_control(
     s.camera.clamp_to(mw, mh);
 }
 
-fn box_select(defs: &Defs, s: &mut Session, a: Vec2, b: Vec2, screen: Vec2, shift: bool) {
-    let min = a.min(b);
-    let max = a.max(b);
-    let w = &s.game.world;
-    let proj = Proj::new(&s.camera, screen);
-    let inside = |e: &Entity| entity_screen(defs, w, &proj, e).is_some_and(|p| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y);
-    let mut units: Vec<EntityId> = w.owned(s.viewer).filter(|e| e.is_unit() && e.on_map() && inside(e)).map(|e| e.id).collect();
-    if units.is_empty() {
-        units = w.owned(s.viewer).filter(|e| e.is_building() && inside(e)).map(|e| e.id).collect();
+/// Own entities whose drawn centre lies inside the screen rectangle `a`-`b`
+/// (pixels): units if any, otherwise buildings.
+pub fn box_hits(defs: &Defs, w: &World, cam: &Camera, viewer: PlayerId, a: Vec2, b: Vec2, screen: Vec2) -> Vec<EntityId> {
+    let hits = cam.entities_in_rect(w, defs, Some(viewer), a, b, screen);
+    let own = |id: &EntityId| w.entities.get(*id).filter(|e| e.owner == viewer && e.on_map());
+    let units: Vec<EntityId> = hits.iter().copied().filter(|id| own(id).is_some_and(|e| e.is_unit())).collect();
+    if !units.is_empty() {
+        return units;
     }
+    hits.into_iter().filter(|id| own(id).is_some_and(|e| e.is_building())).collect()
+}
+
+fn box_select(defs: &Defs, s: &mut Session, a: Vec2, b: Vec2, screen: Vec2, shift: bool) {
+    let units = box_hits(defs, &s.game.world, &s.camera, s.viewer, a, b, screen);
+    let w = &s.game.world;
     if shift {
         let mut sel: Vec<EntityId> = s.selection.iter().copied().filter(|id| w.entities.get(*id).is_some_and(|e| e.owner == s.viewer)).collect();
         for u in units {
@@ -845,12 +814,11 @@ fn click_select(defs: &Defs, s: &mut Session, hit: Option<EntityId>, shift: bool
     if (double || ctrl) && own {
         // all own entities of this type visible on screen
         let kind = e.kind;
-        let proj = Proj::new(&s.camera, screen);
-        let mut sel: Vec<EntityId> = w
-            .owned(viewer)
-            .filter(|o| o.kind == kind && o.on_map())
-            .filter(|o| entity_screen(defs, w, &proj, o).is_some_and(|p| in_view(p, screen)))
-            .map(|o| o.id)
+        let mut sel: Vec<EntityId> = s
+            .camera
+            .entities_in_rect(w, defs, Some(viewer), Vec2::ZERO, screen, screen)
+            .into_iter()
+            .filter(|o| w.entities.get(*o).is_some_and(|o| o.owner == viewer && o.kind == kind && o.on_map()))
             .collect();
         if shift {
             for x in s.selection.iter() {
@@ -1005,7 +973,7 @@ pub fn draw_overlays(ctx: &egui::Context, s: &mut Session, defs: &Defs, screen: 
     s.input.markers.retain(|m| now - m.time < 0.7);
     for m in &s.input.markers {
         let t = ((now - m.time) / 0.7) as f32;
-        let h = s.game.world.map.height_at(m.pos).max(0.0) + 0.05;
+        let h = camera::ground_height(&s.game.world, m.pos) + 0.05;
         let pts: Vec<Pos2> = (0..12)
             .filter_map(|i| {
                 let a = i as f32 / 12.0 * std::f32::consts::TAU;
@@ -1031,7 +999,14 @@ pub fn draw_overlays(ctx: &egui::Context, s: &mut Session, defs: &Defs, screen: 
                 let name = defs.building(bt).name.clone();
                 match &s.input.placement_error {
                     Some(e) => Some((format!("{name}: {e}"), pal::RED)),
-                    None => Some((format!("Place {name} (Shift: keep placing, right-click: cancel)"), pal::GREEN)),
+                    None => {
+                        let cost = match s.input.placement_cost {
+                            Some(c) if c.is_zero() => " — free".to_string(),
+                            Some(c) => format!(" — {}", crate::ui::describe::res_list(&c.round())),
+                            None => String::new(),
+                        };
+                        Some((format!("Place {name}{cost} (Shift: keep placing, right-click: cancel)"), pal::GREEN))
+                    }
                 }
             }
         };
@@ -1048,6 +1023,12 @@ pub fn draw_overlays(ctx: &egui::Context, s: &mut Session, defs: &Defs, screen: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cam_at(target: Vec2) -> Camera {
+        let mut c = Camera::default();
+        c.target = target;
+        c
+    }
 
     fn world() -> (Defs, World) {
         let defs = sovereign_sim::data::load_embedded();
@@ -1086,7 +1067,7 @@ mod tests {
     fn clockwise_finger_rotation_turns_the_map_clockwise() {
         // the rotate gesture applies `yaw -= rot` with egui's clockwise-positive rot
         let screen = Vec2::new(1280.0, 800.0);
-        let mut cam = Camera { target: Vec2::new(64.0, 64.0), ..Default::default() };
+        let mut cam = cam_at(Vec2::new(64.0, 64.0));
         cam.aspect = screen.x / screen.y;
         let c = cam.world_to_screen(Vec3::new(64.0, 0.0, 64.0), screen).unwrap();
         let p = Vec3::new(70.0, 0.0, 64.0);
@@ -1104,18 +1085,94 @@ mod tests {
         let farm = defs.building_id("farm").unwrap();
         let u = w.spawn_unit(&defs, 0, spear, Vec2::new(32.0, 32.0));
         let b = w.spawn_building(&defs, 0, farm, IVec2::new(40, 40), true);
-        let mut cam = Camera { target: Vec2::new(34.0, 34.0), ..Default::default() };
+        let enemy = w.spawn_unit(&defs, 1, spear, Vec2::new(36.0, 30.0));
+        let mut cam = cam_at(Vec2::new(34.0, 34.0));
         let screen = Vec2::new(1280.0, 800.0);
         cam.aspect = screen.x / screen.y;
-        let px = entity_screen(&defs, &w, &Proj::new(&cam, screen), w.entities.get(u).unwrap()).unwrap();
-        // the cached projection matches the camera's own
-        let direct = cam.world_to_screen(anchor(&w, &defs, w.entities.get(u).unwrap()), screen).unwrap();
-        assert!(px.distance(direct) < 1e-3);
+        let px = entity_screen(&defs, &w, &cam, w.entities.get(u).unwrap(), screen).unwrap();
         assert_eq!(pick(&defs, &w, &cam, 0, px, screen), Some(u));
-        let bc = cam.world_to_screen(Vec3::new(41.5, w.map.height_at(Vec2::new(41.5, 41.5)), 41.5), screen).unwrap();
+        let base = camera::entity_base(&w, &defs, w.entities.get(b).unwrap(), Vec2::new(41.5, 41.5));
+        let bc = cam.world_to_screen(base + Vec3::Y * 0.5, screen).unwrap();
         assert_eq!(pick(&defs, &w, &cam, 0, bc, screen), Some(b));
-        // ground pick round-trips through the projection
-        let g = ground_at(&cam, &w.map, bc, screen).unwrap();
-        assert!(g.distance(Vec2::new(41.5, 41.5)) < 0.05, "{g:?}");
+        // ground pick round-trips through the projection of the drawn surface
+        let gp = cam.world_to_screen(base, screen).unwrap();
+        let g = ground_at(&cam, &w, gp, screen).unwrap();
+        assert!(g.distance(Vec2::new(41.5, 41.5)) < 0.1, "{g:?}");
+        // an enemy hidden by fog cannot be picked; once revealed it can
+        let ep = entity_screen(&defs, &w, &cam, w.entities.get(enemy).unwrap(), screen).unwrap();
+        assert_eq!(pick(&defs, &w, &cam, 0, ep, screen), Some(enemy), "visible enemies can be picked");
+        w.fog.reveal_all = false;
+        for v in w.fog.vis[0].iter_mut() {
+            *v = sovereign_sim::systems::fog::UNEXPLORED;
+        }
+        assert_ne!(pick(&defs, &w, &cam, 0, ep, screen), Some(enemy), "fogged enemies cannot");
+        w.fog.reveal_all = true;
+        assert_eq!(pick(&defs, &w, &cam, 0, ep, screen), Some(enemy));
+    }
+
+    #[test]
+    fn box_select_prefers_own_units_then_buildings() {
+        let (defs, mut w) = world();
+        let worker = defs.line_tiers[defs.line_id("worker").unwrap().idx()][0];
+        let farm = defs.building_id("farm").unwrap();
+        let a = w.spawn_unit(&defs, 0, worker, Vec2::new(30.0, 30.0));
+        let b = w.spawn_unit(&defs, 0, worker, Vec2::new(31.0, 30.5));
+        let f = w.spawn_building(&defs, 0, farm, IVec2::new(33, 33), true);
+        let foe = w.spawn_unit(&defs, 1, worker, Vec2::new(31.0, 31.0));
+        w.fog.reveal_all = true;
+        let screen = Vec2::new(1280.0, 800.0);
+        let mut cam = cam_at(Vec2::new(32.0, 32.0));
+        cam.aspect = screen.x / screen.y;
+        let mut hits = box_hits(&defs, &w, &cam, 0, Vec2::ZERO, screen, screen);
+        hits.sort();
+        let mut want = vec![a, b];
+        want.sort();
+        assert_eq!(hits, want, "own units only (no buildings, no enemies)");
+        let fp = entity_screen(&defs, &w, &cam, w.entities.get(f).unwrap(), screen).unwrap();
+        let only_farm = box_hits(&defs, &w, &cam, 0, fp - Vec2::splat(4.0), fp + Vec2::splat(4.0), screen);
+        assert_eq!(only_farm, vec![f]);
+        assert!(!hits.contains(&foe));
+    }
+
+    #[test]
+    fn keyboard_and_edge_pan_speed() {
+        // full speed moves the view about two screen widths per second at any zoom
+        let screen = Vec2::new(1280.0, 720.0);
+        for dist in [20.0f32, 38.0, 100.0] {
+            let mut cam = { let mut c = cam_at(Vec2::new(100.0, 100.0)); c.distance = dist; c.zoom_target = dist; c };
+            cam.aspect = screen.x / screen.y;
+            let left = cam.screen_to_ground(Vec2::new(0.0, 360.0), screen, 0.0).unwrap();
+            let right = cam.screen_to_ground(Vec2::new(1280.0, 360.0), screen, 0.0).unwrap();
+            let width = left.distance(right);
+            let start = cam.target;
+            for _ in 0..60 {
+                apply_key_pan(&mut cam, Vec2::new(1.0, 0.0), 1.0, 1.0 / 60.0);
+            }
+            let screens = cam.target.distance(start) / width;
+            assert!((1.5..2.5).contains(&screens), "distance {dist}: {screens} screen widths per second");
+        }
+        // keys held: arrows always pan; S/A only without units selected
+        let (d, r) = key_pan_input(&[Key::ArrowUp, Key::A, Key::E], true, true, false);
+        assert_eq!((d, r), (Vec2::new(0.0, 1.0), 1.0));
+        let (d, _) = key_pan_input(&[Key::S, Key::A], true, false, false);
+        assert_eq!(d, Vec2::new(-1.0, -1.0));
+        let view = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 600.0));
+        assert_eq!(edge_pan_input(Pos2::new(0.0, 300.0), view), Vec2::new(-1.0, 0.0));
+        assert_eq!(edge_pan_input(Pos2::new(999.0, 599.0), view), Vec2::new(1.0, -1.0));
+        assert_eq!(edge_pan_input(Pos2::new(500.0, 300.0), view), Vec2::ZERO);
+    }
+
+    #[test]
+    fn trackpad_drag_moves_the_ground_with_the_fingers() {
+        for h in [600.0f32, 900.0] {
+            let screen = Vec2::new(h * 1.6, h);
+            let mut cam = cam_at(Vec2::new(64.0, 64.0));
+            cam.aspect = screen.x / screen.y;
+            let p = cam.target;
+            let before = cam.sim_to_screen(p, 0.0, screen).unwrap();
+            apply_trackpad_pan(&mut cam, egui::vec2(120.0, 0.0), h);
+            let after = cam.sim_to_screen(p, 0.0, screen).unwrap();
+            assert!(((after.x - before.x) - 120.0).abs() < 4.0, "view {h}: moved {}", after.x - before.x);
+        }
     }
 }
